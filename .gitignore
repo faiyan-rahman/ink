@@ -1,0 +1,31 @@
+# macOS / Xcode
+.DS_Store
+xcuserdata/
+DerivedData/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+# XcodeGen erzeugt das Projekt – nur project.yml committen
+Shells/Xcode/*.xcodeproj
+
+# SwiftPM
+.build/
+/Packages/*/.swiftpm/
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+# Package.resolved NICHT ignorieren – damit E und F dieselben Versionen bauen.
+
+# xtool
+Shells/xtool/xtool/
+.sourcekit-lsp/
+
+# Supabase lokal
+supabase/.branches/
+supabase/.temp/
+supabase/.env
+.env
+.env.*
+
+# Geheimnisse – niemals committen
+*.p8
+*.p12
+*.mobileprovision
+.netrc

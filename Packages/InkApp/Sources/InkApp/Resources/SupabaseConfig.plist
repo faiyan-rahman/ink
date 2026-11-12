@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Verbindung zum gemeinsamen Supabase-Projekt.
+  Werte aus: Supabase-Dashboard → Project Settings → API Keys
+  Der publishable key ist öffentlich (RLS schützt die Daten) und darf ins Repo.
+  Den secret key NIEMALS hier eintragen.
+-->
+<plist version="1.0">
+<dict>
+	<key>SUPABASE_URL</key>
+	<string>https://REPLACE-ME.supabase.co</string>
+	<key>SUPABASE_PUBLISHABLE_KEY</key>
+	<string>REPLACE-ME</string>
+</dict>
+</plist>
