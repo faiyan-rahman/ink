@@ -9,8 +9,8 @@
 <plist version="1.0">
 <dict>
 	<key>SUPABASE_URL</key>
-	<string>https://REPLACE-ME.supabase.co</string>
+	<string>https://dryqnoiqqyolcmowjyao.supabase.co</string>
 	<key>SUPABASE_PUBLISHABLE_KEY</key>
-	<string>REPLACE-ME</string>
+	<string>sb_publishable_uYKhyC4TqlnjRY54ZoDbjA_NR2nM8YB</string>
 </dict>
 </plist>
