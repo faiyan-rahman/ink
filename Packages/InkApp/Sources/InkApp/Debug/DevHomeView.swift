@@ -15,6 +15,9 @@ struct DevHomeView: View {
             CanvasSmokeTestView(blobs: session.blobs, userID: userID)
                 .tabItem { Label("Canvas-Test", systemImage: "pencil.tip.crop.circle") }
 
+            SyncTestView(backend: session.backend, userID: userID)
+                .tabItem { Label("Sync-Test", systemImage: "arrow.triangle.2.circlepath") }
+
             AccountView(auth: session.auth, userID: userID, email: email)
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
