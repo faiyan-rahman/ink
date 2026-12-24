@@ -1,6 +1,0 @@
-version: 1
-
-# Eigene Bundle-ID für Fs Entwicklungs-Build. So können Es TestFlight-App
-# und dein xtool-Build nebeneinander auf dem iPad liegen.
-# Mit kostenlosem Apple-Account muss die ID weltweit noch frei sein.
-bundleID de.faiyanrahman.ink.dev
