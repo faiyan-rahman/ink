@@ -64,10 +64,12 @@ struct ConflictResolutionTests {
 
     @Test("Gleichstand → Server gewinnt (alle Geräte entscheiden gleich)")
     func tieGoesToServer() {
-        var server = syncedPage(version: 4)
+        let base = syncedPage(version: 3) // EINE Seite – sonst verschiedene IDs
+        var server = base
+        server.version = 4
         server.template = "lined"
         server.clientUpdatedAt = Fixture.t(5)
-        var local = syncedPage(version: 3)
+        var local = base
         local.template = "grid"
         local.clientUpdatedAt = Fixture.t(5)
         #expect(LastWriterWins.decide(local: local, server: server) == .acceptServer(server))

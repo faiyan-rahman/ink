@@ -100,7 +100,8 @@ struct BlockEditingTests {
     func splitParagraph() throws {
         let p = Block(.paragraph, text: "HalloWelt")
         var doc = BlockDocument(blocks: [p])
-        let focus = try #require(doc.splitBlock(id: p.id, at: 5))
+        let result = doc.splitBlock(id: p.id, at: 5) // mutating → nicht im Makro
+        let focus = try #require(result)
         #expect(doc.blocks.map(\.text) == ["Hallo", "Welt"])
         #expect(focus.blockID == doc.blocks[1].id && focus.offset == 0)
     }
@@ -150,7 +151,8 @@ struct BlockEditingTests {
         doc.backspaceAtStart(of: b.id)
         #expect(doc.blocks[1].kind == .paragraph)
 
-        let focus = try #require(doc.backspaceAtStart(of: b.id))
+        let result = doc.backspaceAtStart(of: b.id)
+        let focus = try #require(result)
         #expect(doc.blocks.map(\.text) == ["Hallo Welt"])
         #expect(focus == BlockFocus(blockID: a.id, offset: 6))
     }
@@ -177,7 +179,8 @@ struct BlockEditingTests {
     func shortcuts(_ typed: String, _ expected: Block.Kind) {
         let p = Block(.paragraph, text: typed)
         var doc = BlockDocument(blocks: [p])
-        #expect(doc.applyMarkdownShortcut(in: p.id))
+        let changed = doc.applyMarkdownShortcut(in: p.id)
+        #expect(changed)
         #expect(doc.blocks[0].kind == expected)
         #expect(doc.blocks[0].text == "")
     }
