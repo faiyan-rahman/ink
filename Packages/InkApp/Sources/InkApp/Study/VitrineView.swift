@@ -76,6 +76,7 @@ struct VitrineView: View {
     @State private var packCards: PackRequest?
     @State private var editing: Collectible?
     @State private var filter: CardRarity?
+    @State private var confirmPublish = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var study: StudyModel { model.study }
@@ -105,6 +106,13 @@ struct VitrineView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button("Hinzufügen", systemImage: "plus") { showAdd = true }
             }
+            if model.isAppAdmin, !unpublishedOwn.isEmpty {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Alle \(unpublishedOwn.count) für alle freigeben", systemImage: "globe") {
+                        confirmPublish = true
+                    }
+                }
+            }
         }
         .fullScreenCover(item: $inspected) { entry in
             ArtifactInspector(model: model, entry: entry)
@@ -113,6 +121,12 @@ struct VitrineView: View {
             CardInspector(model: model, card: card)
         }
         .onAppear { study.assignMissingNumbers() }
+        .alert("\(unpublishedOwn.count) Bilder für alle freigeben?", isPresented: $confirmPublish) {
+            Button("Freigeben") { study.publish(unpublishedOwn) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Jeder, der die App nutzt, kann diese Bilder dann sammeln und laden.")
+        }
         .fullScreenCover(item: $packCards) { request in
             PackOpeningView(cards: request.cards)
         }
@@ -129,6 +143,10 @@ struct VitrineView: View {
     private var artifactEntries: [ShelfEntry] {
         let current = stats
         return Artifact.all.map { ShelfEntry.artifact($0, earned: $0.isEarned(by: current)) }
+    }
+
+    private var unpublishedOwn: [Collectible] {
+        study.collectibles.filter { study.isMine($0) && !$0.isPublished }
     }
 
     private var figures: [Collectible] { study.collectibles.filter { $0.kind == .figure } }
@@ -285,9 +303,15 @@ struct VitrineView: View {
         }
         .buttonStyle(PressableStyle())
         .contextMenu {
-            Button("Name und Seltenheit", systemImage: "pencil") { editing = item }
-            Button("Aus der Sammlung entfernen", systemImage: "trash", role: .destructive) {
-                study.delete(item)
+            // Karten aus dem gemeinsamen Katalog gehören dem, der sie veröffentlicht hat.
+            if study.isMine(item) {
+                if model.isAppAdmin, !item.isPublished {
+                    Button("Für alle freigeben", systemImage: "globe") { study.publish([item]) }
+                }
+                Button("Name und Seltenheit", systemImage: "pencil") { editing = item }
+                Button(item.isPublished ? "Für alle entfernen" : "Aus der Sammlung entfernen", systemImage: "trash", role: .destructive) {
+                    study.delete(item)
+                }
             }
         }
     }

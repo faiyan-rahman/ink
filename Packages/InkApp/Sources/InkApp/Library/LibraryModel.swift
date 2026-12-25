@@ -50,6 +50,8 @@ final class LibraryModel {
     private(set) var pdfNotebookIDs: Set<UUID> = []
     private(set) var importStatus: String?
     private(set) var importError: String?
+    /// Darf Sammelstücke für alle Benutzer veröffentlichen.
+    private(set) var isAppAdmin = false
 
     let userID: UUID
     /// Live-Verbindung zu den anderen eigenen Geräten.
@@ -65,6 +67,7 @@ final class LibraryModel {
     private let pageEngine: SyncEngine<Page>
     private let backup: PageBackup
     private let images: ImageAssetStore
+    private let backend: Backend
     private let pdfRecordStore: FileSyncStore<PDFDocumentRecord>
     private let pdfRecordEngine: SyncEngine<PDFDocumentRecord>
     private let pdfFiles: PDFFileStore
@@ -76,6 +79,7 @@ final class LibraryModel {
 
     init(backend: Backend, userID: UUID) {
         self.userID = userID
+        self.backend = backend
         live = LiveSession(backend: backend, userID: userID)
         // Eine Datei pro Benutzer und Tabelle – so mischen sich Accounts nie.
         let directory = URL.applicationSupportDirectory
@@ -117,6 +121,12 @@ final class LibraryModel {
         guard observers.isEmpty else { return }
         live.onNeedsSync = { [weak self] in self?.requestSync() }
         study.onChange = { [weak self] in self?.requestSync() }
+        study.onCollectiblesChange = { [weak self] items in self?.shareCatalogOwners(items) }
+        // Im Hintergrund: Ohne Netz darf die Bibliothek darauf nicht warten.
+        Task { [weak self, backend, userID] in
+            let isAdmin = await AppAdmin.isAdmin(userID, backend: backend)
+            self?.isAppAdmin = isAdmin
+        }
         study.start()
         live.resume()
         stickers = await images.stickers
@@ -163,6 +173,21 @@ final class LibraryModel {
             try? await Task.sleep(for: .seconds(20))
             guard !Task.isCancelled else { return }
             self?.syncNow()
+        }
+    }
+
+    // MARK: Gemeinsamer Katalog
+
+    /// Bilder fremder Katalog-Stücke liegen im Ordner ihres Besitzers.
+    private func shareCatalogOwners(_ items: [Collectible]) {
+        var owners: [UUID: UUID] = [:]
+        for item in items where item.isPublished && item.ownerID != userID {
+            owners[item.imageID] = item.ownerID
+        }
+        let images = images
+        Task {
+            await images.setSharedOwners(owners)
+            PageImages.shared.retryMissing()
         }
     }
 

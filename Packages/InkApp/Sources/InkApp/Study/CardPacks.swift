@@ -636,6 +636,7 @@ struct AddCollectibleSheet: View {
 
     @State private var kind = Collectible.Kind.card
     @State private var rarity = CardRarity.common
+    @State private var isPublic = true
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotos = false
     @State private var drafts: [Draft] = []
@@ -665,6 +666,13 @@ struct AddCollectibleSheet: View {
                     }
                 } footer: {
                     Text("Gilt für alle Bilder, die du jetzt auswählst. Die schönsten Bilder verdienen die höchste Stufe: Legendäres zieht man nur selten.")
+                }
+                if model.isAppAdmin {
+                    Section {
+                        Toggle("Für alle verfügbar", isOn: $isPublic).tint(Esro.indigo)
+                    } footer: {
+                        Text("Jeder, der die App nutzt, kann diese Bilder dann sammeln und laden. Lade nur Bilder hoch, die du weitergeben darfst.")
+                    }
                 }
                 Section {
                     Button("Bilder auswählen", systemImage: "photo.on.rectangle") { showPhotos = true }
@@ -750,7 +758,9 @@ struct AddCollectibleSheet: View {
                 failed = true
                 return
             }
-            model.study.addCollectible(kind: kind, title: draft.title, imageID: id, rarity: rarity)
+            model.study.addCollectible(
+                kind: kind, title: draft.title, imageID: id, rarity: rarity,
+                isPublished: model.isAppAdmin && isPublic)
         }
         dismiss()
     }

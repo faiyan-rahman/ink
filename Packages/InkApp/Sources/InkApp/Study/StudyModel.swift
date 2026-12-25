@@ -22,6 +22,8 @@ final class StudyModel {
     private(set) var lastError: String?
 
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
+    /// Sammelstücke haben sich geändert (auch die von anderen veröffentlichten).
+    @ObservationIgnored var onCollectiblesChange: (@MainActor ([Collectible]) -> Void)?
 
     let userID: UUID
     private let deckStore: FileSyncStore<Deck>
@@ -74,7 +76,9 @@ final class StudyModel {
         guard observers.isEmpty else { return }
         observers.append(Task { [weak self, collectibleStore] in
             for await entries in collectibleStore.observe() {
-                self?.collectibles = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.number < $1.number }
+                let live = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.number < $1.number }
+                self?.collectibles = live
+                self?.onCollectiblesChange?(live)
             }
         })
         observers.append(Task { [weak self, drawStore] in
@@ -314,7 +318,8 @@ final class StudyModel {
     /// Stücke von vor den Päckchen haben noch keine Nummer.
     func assignMissingNumbers() {
         var next = (collectibles.map(\.number).max() ?? 0) + 1
-        for index in collectibles.indices where collectibles[index].number == 0 {
+        // Fremde Stücke aus dem Katalog darf man nicht ändern.
+        for index in collectibles.indices where collectibles[index].number == 0 && isMine(collectibles[index]) {
             collectibles[index].number = next
             collectibles[index].touch()
             save(collectibles[index], in: collectibleStore)
@@ -322,7 +327,23 @@ final class StudyModel {
         }
     }
 
-    func addCollectible(kind: Collectible.Kind, title: String, imageID: UUID, rarity: CardRarity) {
+    /// Eigene Stücke darf man ändern, welche aus dem Katalog nur sammeln.
+    func isMine(_ item: Collectible) -> Bool {
+        item.ownerID == userID
+    }
+
+    /// Für alle freigeben. Die Datenbank lehnt das ab, wenn man kein Admin ist.
+    func publish(_ items: [Collectible]) {
+        for item in items where isMine(item) && !item.isPublished {
+            var updated = item
+            updated.isPublished = true
+            updated.touch()
+            if let index = collectibles.firstIndex(where: { $0.id == item.id }) { collectibles[index] = updated }
+            save(updated, in: collectibleStore)
+        }
+    }
+
+    func addCollectible(kind: Collectible.Kind, title: String, imageID: UUID, rarity: CardRarity, isPublished: Bool) {
         let cleaned = Self.cleaned(title)
         let item = Collectible(
             ownerID: userID,
@@ -330,7 +351,8 @@ final class StudyModel {
             title: String((cleaned.isEmpty ? "Ohne Titel" : cleaned).prefix(200)),
             imageID: imageID,
             rarity: rarity,
-            number: (collectibles.map(\.number).max() ?? 0) + 1)
+            number: (collectibles.map(\.number).max() ?? 0) + 1,
+            isPublished: isPublished)
         collectibles.append(item)
         save(item, in: collectibleStore)
     }

@@ -46,6 +46,7 @@ public struct Collectible: SyncableRecord {
     /// Optional, weil früher gespeicherte Stücke das Feld noch nicht haben.
     private var rarityValue: CardRarity?
     private var numberValue: Int?
+    private var publishedValue: Bool?
     public let createdAt: Date
     public var updatedAt: Date
     public var clientUpdatedAt: Date
@@ -55,6 +56,12 @@ public struct Collectible: SyncableRecord {
     public var rarity: CardRarity {
         get { rarityValue ?? .common }
         set { rarityValue = newValue }
+    }
+
+    /// Für alle Benutzer sichtbar. Nur Admins dürfen das setzen (prüft die Datenbank).
+    public var isPublished: Bool {
+        get { publishedValue ?? false }
+        set { publishedValue = newValue }
     }
 
     /// Nummer in der Sammlung.
@@ -71,6 +78,7 @@ public struct Collectible: SyncableRecord {
         imageID: UUID,
         rarity: CardRarity = .common,
         number: Int = 0,
+        isPublished: Bool = false,
         now: Date = Date()
     ) {
         self.id = id
@@ -80,6 +88,7 @@ public struct Collectible: SyncableRecord {
         self.imageID = imageID
         rarityValue = rarity
         numberValue = number
+        publishedValue = isPublished
         unlockedAt = nil
         createdAt = now
         updatedAt = now
@@ -96,6 +105,7 @@ public struct Collectible: SyncableRecord {
         case unlockedAt = "unlocked_at"
         case rarityValue = "rarity"
         case numberValue = "number"
+        case publishedValue = "published"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case clientUpdatedAt = "client_updated_at"
@@ -113,6 +123,7 @@ public struct Collectible: SyncableRecord {
         try c.encode(unlockedAt, forKey: .unlockedAt)
         try c.encode(rarity, forKey: .rarityValue)
         try c.encode(number, forKey: .numberValue)
+        try c.encode(isPublished, forKey: .publishedValue)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(clientUpdatedAt, forKey: .clientUpdatedAt)

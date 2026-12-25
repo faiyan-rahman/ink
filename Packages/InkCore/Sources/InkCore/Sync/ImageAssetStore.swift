@@ -65,6 +65,8 @@ public actor ImageAssetStore {
     private var uploaded: Set<UUID>
     private var library: StickerLibrary
     private var libraryNeedsSync = true
+    /// Bilder aus dem gemeinsamen Katalog liegen im Ordner ihres Besitzers.
+    private var sharedOwners: [UUID: UUID] = [:]
 
     private static let extensions = ["png", "jpg"]
 
@@ -120,12 +122,17 @@ public actor ImageAssetStore {
         return id
     }
 
+    /// Bild-ID → Besitzer der veröffentlichten Sammelstücke.
+    public func setSharedOwners(_ owners: [UUID: UUID]) {
+        sharedOwners = owners
+    }
+
     /// Fehlt das Bild auf dem Gerät, wird es aus der Cloud geholt.
     /// Ergebnis: Es ist jetzt da.
     public func fetch(_ id: UUID) async throws -> Bool {
         if localURL(for: id) != nil { return true }
         for ext in Self.extensions {
-            let path = StoragePath.image(ownerID: ownerID, imageID: id, fileExtension: ext)
+            let path = StoragePath.image(ownerID: sharedOwners[id] ?? ownerID, imageID: id, fileExtension: ext)
             guard let data = try await blobs.data(at: path) else { continue }
             guard Self.fileExtension(of: data) == ext else { throw StoreError.unsupportedFormat }
             try write(data, to: fileURL(id: id, ext: ext))

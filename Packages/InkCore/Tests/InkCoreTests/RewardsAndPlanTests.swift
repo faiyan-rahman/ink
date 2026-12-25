@@ -106,6 +106,40 @@ struct RewardTests {
         #expect(a != CardDraw.id(ownerID: Fixture.userA, packNumber: 4, slot: 1))
     }
 
+    @Test("Veröffentlichen: neu nie automatisch, Spalte geht zum Server, alte Stücke bleiben privat")
+    func publishing() throws {
+        var card = item()
+        #expect(!card.isPublished)
+        #expect(try Fixture.jsonObject(card)["published"] as? Bool == false)
+        card.isPublished = true
+        #expect(try Fixture.jsonObject(card)["published"] as? Bool == true)
+
+        let data = try JSONEncoder().encode(item())
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["published"] = nil
+        let old = try JSONDecoder().decode(Collectible.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(!old.isPublished)
+    }
+
+    @Test("Katalog-Bild kommt aus dem Ordner des Besitzers und wird nie selbst hochgeladen")
+    func sharedImage() async throws {
+        let blobs = InMemoryBlobStore()
+        let folder = { FileManager.default.temporaryDirectory.appendingPathComponent("ink-shared-\(UUID().uuidString)") }
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2])
+
+        let publisher = ImageAssetStore(blobs: blobs, ownerID: Fixture.userA, directory: folder())
+        let id = try await publisher.add(png)
+        _ = await publisher.uploadPending()
+
+        let other = ImageAssetStore(blobs: blobs, ownerID: Fixture.userB, directory: folder())
+        #expect(try await other.fetch(id) == false) // ohne Katalog-Eintrag nichts zu finden
+        await other.setSharedOwners([id: Fixture.userA])
+        #expect(try await other.fetch(id))
+        #expect(await other.uploadPending().uploaded == 0)
+        let copy = StoragePath.image(ownerID: Fixture.userB, imageID: id, fileExtension: "png")
+        #expect(await blobs.data(at: copy) == nil)
+    }
+
     @Test("Stücke von vor den Päckchen bleiben lesbar")
     func oldCollectible() throws {
         let data = try JSONEncoder().encode(item(.epic))
