@@ -53,6 +53,8 @@ final class LibraryModel {
     let userID: UUID
     /// Live-Verbindung zu den anderen eigenen Geräten.
     let live: LiveSession
+    /// Lernkarten, Tagesaufgaben, Gewohnheiten.
+    let study: StudyModel
 
     private let folderStore: FileSyncStore<Folder>
     private let notebookStore: FileSyncStore<Notebook>
@@ -78,6 +80,7 @@ final class LibraryModel {
         let directory = URL.applicationSupportDirectory
             .appending(path: "Sync")
             .appending(path: userID.lowercasedString)
+        study = StudyModel(backend: backend, userID: userID, directory: directory)
         folderStore = FileSyncStore<Folder>(fileURL: directory.appending(path: "folders.json"))
         notebookStore = FileSyncStore<Notebook>(fileURL: directory.appending(path: "notebooks.json"))
         folderEngine = SyncEngine(store: folderStore, remote: SupabaseRemoteTable<Folder>(backend: backend))
@@ -112,6 +115,8 @@ final class LibraryModel {
     func start() async {
         guard observers.isEmpty else { return }
         live.onNeedsSync = { [weak self] in self?.requestSync() }
+        study.onChange = { [weak self] in self?.requestSync() }
+        study.start()
         live.resume()
         stickers = await images.stickers
         observers.append(Task { [weak self, folderStore] in
@@ -563,6 +568,8 @@ final class LibraryModel {
             lastSyncError = error.localizedDescription
             syncState = .offline
         }
+        let studyPushed = await study.sync()
+        pushed += studyPushed
         let uploaded = await runBackup() // auch offline: Fehler zeigen und später erneut versuchen
         // Die anderen Geräte holen sich das Neue sofort statt beim nächsten Öffnen.
         if pushed > 0 || uploaded { live.sendChanged() }

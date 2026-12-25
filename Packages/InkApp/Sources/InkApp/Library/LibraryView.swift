@@ -39,7 +39,7 @@ struct LibraryView: View {
 }
 
 enum LibrarySelection: Hashable {
-    case all, recent, pdfs, trash
+    case all, recent, pdfs, study, trash
     case folder(UUID)
 }
 
@@ -102,15 +102,21 @@ struct LibraryShell: View {
             )
         } detail: {
             NavigationStack(path: $path) {
-                LibraryGrid(
-                    model: model,
-                    selection: selection ?? .all,
-                    zoom: zoom,
-                    onSelect: { selection = $0 },
-                    onNew: { sheet = $0 },
-                    onImport: { showImporter = true },
-                    onOpen: { openNotebook($0) }
-                )
+                Group {
+                    if selection == .study {
+                        StudyHomeView(model: model)
+                    } else {
+                        LibraryGrid(
+                            model: model,
+                            selection: selection ?? .all,
+                            zoom: zoom,
+                            onSelect: { selection = $0 },
+                            onNew: { sheet = $0 },
+                            onImport: { showImporter = true },
+                            onOpen: { openNotebook($0) }
+                        )
+                    }
+                }
                 .navigationDestination(for: NotebookRoute.self) { route in
                     NotebookWorkspace(model: model, notebookID: route.id, onLeave: { leaveNotebook() })
                         .zoomDestination(id: route.id, in: zoom)
@@ -224,6 +230,11 @@ struct LibrarySidebar: View {
                     .tag(LibrarySelection.recent)
                 SidebarRow(title: "PDFs", systemImage: "doc.richtext", count: model.pdfNotebooks.count)
                     .tag(LibrarySelection.pdfs)
+                SidebarRow(
+                    title: "Lernen",
+                    systemImage: "graduationcap",
+                    count: model.study.dueCount > 0 ? model.study.dueCount : nil)
+                    .tag(LibrarySelection.study)
             }
             Section("Planeten") {
                 ForEach(model.planets) { planet in

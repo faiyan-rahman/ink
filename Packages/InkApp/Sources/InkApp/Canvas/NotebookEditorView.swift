@@ -42,6 +42,8 @@ final class InkEditorModel {
     private(set) var toolbarOffset = CGSize.zero
     /// An welchem Rand die Leiste senkrecht angedockt ist.
     private(set) var toolbarDock = ToolbarDock.free
+    /// Vorderseite einer Lernkarte, während die Rückseite eingekreist wird.
+    var pendingCardFront: Data?
     /// Das Lineal (`nil` = ausgeblendet). Es bleibt beim Blättern an seinem Platz.
     private(set) var ruler: Ruler?
 
@@ -202,6 +204,7 @@ final class InkEditorModel {
     func deleteSelection() { currentCanvas?.deleteSelection() }
     func duplicateSelection() { currentCanvas?.duplicateSelection() }
     func clearSelection() { currentCanvas?.clearSelection() }
+    func selectionImage() -> Data? { currentCanvas?.selectionImage() }
 
     private var currentCanvas: InkCanvasView? {
         currentPageID.flatMap { canvases[$0] }
@@ -689,6 +692,7 @@ struct NotebookEditorView: View {
     @State private var splitRatio: CGFloat = 0.5
     @State private var splitDragStart: CGFloat?
     @State private var showSplitPicker = false
+    @State private var cardCapture: CardCapture?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showPages = false
     @State private var pagesTab = PageOverviewTab.pages
@@ -801,7 +805,7 @@ struct NotebookEditorView: View {
         ZStack(alignment: .bottom) {
             panes
                 .ignoresSafeArea(edges: .bottom)
-            ToolDock(editor: editor, model: model)
+            ToolDock(editor: editor, model: model, onMakeCard: { makeCard() })
         }
         .overlay(alignment: .top) {
             EditorTopBar(
@@ -861,6 +865,12 @@ struct NotebookEditorView: View {
         }
         .sheet(isPresented: $showExport) {
             PDFExportSheet(model: model, notebookID: activeID, editor: editor)
+        }
+        .sheet(item: $cardCapture) { capture in
+            LassoCardSheet(model: model, capture: capture) { front in
+                editor.pendingCardFront = front
+                editor.selectLasso()
+            }
         }
         .sheet(isPresented: $showSplitPicker) {
             SplitPickerSheet(model: model, excluding: notebookID) { id in
@@ -929,6 +939,18 @@ struct NotebookEditorView: View {
             }
             model.syncNow()
         }
+    }
+
+    /// Aus der Lasso-Auswahl wird eine Karte (oder die Rückseite der angefangenen).
+    private func makeCard() {
+        guard let image = editor.selectionImage() else { return }
+        if let front = editor.pendingCardFront {
+            editor.pendingCardFront = nil
+            cardCapture = CardCapture(front: front, back: image)
+        } else {
+            cardCapture = CardCapture(front: image, back: nil)
+        }
+        editor.clearSelection()
     }
 
     /// Dem anderen Gerät hinterher: anderes Notizbuch öffnen, zur selben Seite blättern.
@@ -1111,6 +1133,7 @@ enum ToolbarDock: String {
 struct ToolDock: View {
     let editor: InkEditorModel
     let model: LibraryModel
+    let onMakeCard: () -> Void
 
     @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
@@ -1179,6 +1202,10 @@ struct ToolDock: View {
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.tool)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.hasSelection)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.selectedElement?.id)
+        }
+        .onChange(of: editor.tool) { _, tool in
+            // Anderes Werkzeug gewählt: Die angefangene Lernkarte ist abgebrochen.
+            if tool != .lasso { editor.pendingCardFront = nil }
         }
         .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
@@ -1251,7 +1278,7 @@ struct ToolDock: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if editor.hasSelection {
-                SelectionBar(editor: editor)
+                SelectionBar(editor: editor, onMakeCard: onMakeCard)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if editor.tool == .pipette {
@@ -1259,6 +1286,9 @@ struct ToolDock: View {
             }
             if editor.tool == .elements, editor.selectedElement == nil {
                 hint("Tippe auf die Seite, um zu schreiben · Text und Sticker direkt ziehen", systemImage: "textformat")
+            }
+            if editor.pendingCardFront != nil, !editor.hasSelection {
+                hint("Kreise jetzt die Rückseite der Lernkarte ein", systemImage: "rectangle.on.rectangle")
             }
             if editor.tool == .laser {
                 hint("Laser: zeigen, ohne zu schreiben. Zum Blättern ein anderes Werkzeug wählen.", systemImage: "wand.and.rays")
@@ -2011,6 +2041,7 @@ struct EditorTopBar: View {
 /// Werkzeugleiste antippen.
 struct SelectionBar: View {
     let editor: InkEditorModel
+    let onMakeCard: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
@@ -2018,6 +2049,10 @@ struct SelectionBar: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
+            action(
+                editor.pendingCardFront == nil ? "Lernkarte" : "Als Rückseite",
+                systemImage: "rectangle.on.rectangle",
+                action: onMakeCard)
             action("Duplizieren", systemImage: "plus.square.on.square") { editor.duplicateSelection() }
             action("Löschen", systemImage: "trash", role: .destructive) { editor.deleteSelection() }
             action("Fertig", systemImage: "checkmark") { editor.clearSelection() }

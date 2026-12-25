@@ -250,6 +250,29 @@ final class InkCanvasView: UIView {
         onChange?(document)
     }
 
+    /// Die Auswahl als Bild, für Lernkarten. Hintergrund in der Farbe des Papiers,
+    /// damit auch helle Schrift auf dunklem Papier lesbar bleibt.
+    func selectionImage() -> Data? {
+        guard let box = selectionBounds, box.width > 0 || box.height > 0 else { return nil }
+        let margin = 12.0
+        let size = CGSize(width: box.width + 2 * margin, height: box.height + 2 * margin)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(3, 2400 / max(1, max(size.width, size.height)))
+        format.opaque = true
+        let background = paper.map { InkRenderer.cgColor(InkColor(rgba: $0.color.rgba)) } ?? UIColor.white.cgColor
+        let chosen = document.strokes.filter { selection.contains($0.id) }
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let ctx = context.cgContext
+            ctx.setFillColor(background)
+            ctx.fill(CGRect(origin: .zero, size: size))
+            ctx.translateBy(x: margin - box.minX, y: margin - box.minY)
+            for stroke in chosen {
+                InkRenderer.fill(InkRenderer.path(for: stroke), stroke: stroke, in: ctx)
+            }
+        }
+        return image.pngData()
+    }
+
     func clearSelection() {
         guard !selection.isEmpty || selectionBounds != nil else { return }
         setSelection([])

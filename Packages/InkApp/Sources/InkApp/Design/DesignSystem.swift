@@ -245,20 +245,40 @@ struct NotebookCoverView: View {
             style: .continuous)
         ZStack {
             if depth {
-                // Seitenkanten hinter dem Cover
-                ForEach(1...3, id: \.self) { i in
+                // Seitenkanten: dünner Papierblock, rechts und unten knapp sichtbar.
+                ForEach([3, 2, 1], id: \.self) { i in
                     shape
-                        .fill(Color(white: 0.98 - Double(i) * 0.035))
-                        .offset(x: CGFloat(i) * 1.8, y: CGFloat(i) * 0.9)
+                        .fill(Color(white: 0.99 - Double(i) * 0.03))
+                        .offset(x: CGFloat(i) * 0.9, y: CGFloat(i) * 0.6)
                 }
             }
             CoverSurface(style: style, title: title, photoID: photoID)
                 .clipShape(shape)
                 .overlay(shape.stroke(Color.black.opacity(0.08), lineWidth: 0.5))
+                .overlay {
+                    if depth {
+                        // Die Tiefe kommt vom Licht: Rundung am Rücken, matter Glanz oben.
+                        GeometryReader { geo in
+                            HStack(spacing: 0) {
+                                LinearGradient(
+                                    colors: [.black.opacity(0.22), .white.opacity(0.1), .clear],
+                                    startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: geo.size.width * 0.07)
+                                Spacer(minLength: 0)
+                            }
+                            LinearGradient(
+                                colors: [.white.opacity(0.1), .clear, .black.opacity(0.06)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                        .clipShape(shape)
+                        .allowsHitTesting(false)
+                    }
+                }
         }
         .aspectRatio(3.0 / 4.0, contentMode: .fit)
-        .shadow(color: .black.opacity(depth ? 0.22 : 0.12), radius: depth ? 10 : 4, x: depth ? 6 : 0, y: depth ? 8 : 2)
-        .rotation3DEffect(.degrees(depth ? 16 : 0), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
+        .shadow(color: .black.opacity(depth ? 0.2 : 0.12), radius: depth ? 9 : 4, x: depth ? 3 : 0, y: depth ? 6 : 2)
+        // Nur ein Hauch: Zu viel Drehung lässt ein Heft verzerrt statt räumlich wirken.
+        .rotation3DEffect(.degrees(depth ? 3.5 : 0), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.3)
     }
 }
 

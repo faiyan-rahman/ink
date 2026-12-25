@@ -1,0 +1,270 @@
+import Foundation
+import InkCore
+import InkSync
+import Observation
+
+/// Die Daten der Lernwerkzeuge. Wie die Bibliothek: zuerst auf dem Gerät, dann im
+/// Hintergrund mit dem Server abgeglichen.
+@MainActor
+@Observable
+final class StudyModel {
+    private(set) var decks: [Deck] = []
+    private(set) var cards: [Card] = []
+    private(set) var tasks: [StudyTask] = []
+    private(set) var habits: [Habit] = []
+    /// Habit-ID → abgehakte Tage.
+    private(set) var checks: [UUID: Set<String>] = [:]
+    private(set) var lastError: String?
+
+    @ObservationIgnored var onChange: (@MainActor () -> Void)?
+
+    let userID: UUID
+    private let deckStore: FileSyncStore<Deck>
+    private let cardStore: FileSyncStore<Card>
+    private let taskStore: FileSyncStore<StudyTask>
+    private let habitStore: FileSyncStore<Habit>
+    private let checkStore: FileSyncStore<HabitCheck>
+    private let deckEngine: SyncEngine<Deck>
+    private let cardEngine: SyncEngine<Card>
+    private let taskEngine: SyncEngine<StudyTask>
+    private let habitEngine: SyncEngine<Habit>
+    private let checkEngine: SyncEngine<HabitCheck>
+    @ObservationIgnored private var observers: [Task<Void, Never>] = []
+
+    init(backend: Backend, userID: UUID, directory: URL) {
+        self.userID = userID
+        deckStore = FileSyncStore(fileURL: directory.appending(path: "decks.json"))
+        cardStore = FileSyncStore(fileURL: directory.appending(path: "cards.json"))
+        taskStore = FileSyncStore(fileURL: directory.appending(path: "study_tasks.json"))
+        habitStore = FileSyncStore(fileURL: directory.appending(path: "habits.json"))
+        checkStore = FileSyncStore(fileURL: directory.appending(path: "habit_checks.json"))
+        deckEngine = SyncEngine(store: deckStore, remote: SupabaseRemoteTable<Deck>(backend: backend))
+        cardEngine = SyncEngine(store: cardStore, remote: SupabaseRemoteTable<Card>(backend: backend))
+        taskEngine = SyncEngine(store: taskStore, remote: SupabaseRemoteTable<StudyTask>(backend: backend))
+        habitEngine = SyncEngine(store: habitStore, remote: SupabaseRemoteTable<Habit>(backend: backend))
+        checkEngine = SyncEngine(store: checkStore, remote: SupabaseRemoteTable<HabitCheck>(backend: backend))
+    }
+
+    func start() {
+        guard observers.isEmpty else { return }
+        observers.append(Task { [weak self, deckStore] in
+            for await entries in deckStore.observe() {
+                self?.decks = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.sortIndex < $1.sortIndex }
+            }
+        })
+        observers.append(Task { [weak self, cardStore] in
+            for await entries in cardStore.observe() {
+                self?.cards = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.createdAt < $1.createdAt }
+            }
+        })
+        observers.append(Task { [weak self, taskStore] in
+            for await entries in taskStore.observe() {
+                self?.tasks = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.createdAt < $1.createdAt }
+            }
+        })
+        observers.append(Task { [weak self, habitStore] in
+            for await entries in habitStore.observe() {
+                self?.habits = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.sortIndex < $1.sortIndex }
+            }
+        })
+        observers.append(Task { [weak self, checkStore] in
+            for await entries in checkStore.observe() {
+                var grouped: [UUID: Set<String>] = [:]
+                for check in entries.map(\.record) where !check.isDeleted {
+                    grouped[check.habitID, default: []].insert(check.day)
+                }
+                self?.checks = grouped
+            }
+        })
+    }
+
+    /// Ergebnis: so viele Änderungen gingen an den Server.
+    func sync() async -> Int {
+        do {
+            // Reihenfolge wichtig: Karten verweisen auf Stapel, Haken auf Gewohnheiten.
+            let reports = [
+                try await deckEngine.sync(),
+                try await cardEngine.sync(),
+                try await taskEngine.sync(),
+                try await habitEngine.sync(),
+                try await checkEngine.sync(),
+            ]
+            lastError = reports.flatMap { Array($0.failures.values) }.first
+            return reports.reduce(0) { $0 + $1.pushed }
+        } catch {
+            lastError = error.localizedDescription
+            return 0
+        }
+    }
+
+    private func save<R: SyncableRecord>(_ record: R, in store: FileSyncStore<R>) {
+        Task {
+            do {
+                try await store.saveLocal(record)
+                onChange?()
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    private static func cleaned(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: Lernkarten
+
+    func cards(in deckID: UUID) -> [Card] {
+        cards.filter { $0.deckID == deckID }
+    }
+
+    func dueCards(in deckID: UUID?, now: Date = Date()) -> [Card] {
+        cards
+            .filter { (deckID == nil || $0.deckID == deckID) && $0.dueAt <= now }
+            .sorted { $0.dueAt < $1.dueAt }
+    }
+
+    var dueCount: Int { dueCards(in: nil).count }
+
+    @discardableResult
+    func createDeck(name: String) -> Deck {
+        let cleaned = Self.cleaned(name)
+        let deck = Deck(
+            ownerID: userID,
+            name: String((cleaned.isEmpty ? "Neuer Stapel" : cleaned).prefix(200)),
+            sortIndex: SortIndex.between(decks.map(\.sortIndex).max(), nil))
+        decks.append(deck) // sofort wählbar
+        save(deck, in: deckStore)
+        return deck
+    }
+
+    func delete(_ deck: Deck) {
+        var deleted = deck
+        deleted.softDelete()
+        for card in cards(in: deck.id) { delete(card) }
+        save(deleted, in: deckStore)
+    }
+
+    func createCard(deckID: UUID, frontText: String, backText: String, frontImageID: UUID?, backImageID: UUID?) {
+        let card = Card(
+            ownerID: userID,
+            deckID: deckID,
+            frontText: Self.cleaned(frontText),
+            backText: Self.cleaned(backText),
+            frontImageID: frontImageID,
+            backImageID: backImageID)
+        save(card, in: cardStore)
+    }
+
+    func update(_ card: Card, frontText: String, backText: String) {
+        var updated = card
+        updated.frontText = Self.cleaned(frontText)
+        updated.backText = Self.cleaned(backText)
+        updated.touch()
+        save(updated, in: cardStore)
+    }
+
+    func delete(_ card: Card) {
+        var deleted = card
+        deleted.softDelete()
+        save(deleted, in: cardStore)
+    }
+
+    /// Bewertung speichern und die Karte für später einplanen.
+    @discardableResult
+    func review(_ card: Card, rating: CardScheduler.Rating) -> Card {
+        var next = CardScheduler.reviewed(card, rating: rating)
+        next.touch()
+        save(next, in: cardStore)
+        return next
+    }
+
+    // MARK: Tagesaufgaben
+
+    var todayTasks: [StudyTask] {
+        let today = StudyDay.string(from: Date())
+        // Offene zuerst, damit Erledigtes nach unten wandert.
+        let all = tasks.filter { $0.isForToday(today: today) }
+        return all.filter { !$0.isCompleted } + all.filter(\.isCompleted)
+    }
+
+    var upcomingTasks: [StudyTask] {
+        let today = StudyDay.string(from: Date())
+        return tasks
+            .filter { !$0.isCompleted && ($0.dueDay ?? "") > today }
+            .sorted { ($0.dueDay ?? "") < ($1.dueDay ?? "") }
+    }
+
+    func addTask(title: String, dueDay: String?) {
+        let cleaned = Self.cleaned(title)
+        guard !cleaned.isEmpty else { return }
+        save(StudyTask(ownerID: userID, title: String(cleaned.prefix(500)), dueDay: dueDay), in: taskStore)
+    }
+
+    func setCompleted(_ completed: Bool, task: StudyTask) {
+        var updated = task
+        updated.completedAt = completed ? Date() : nil
+        updated.touch()
+        save(updated, in: taskStore)
+    }
+
+    func delete(_ task: StudyTask) {
+        var deleted = task
+        deleted.softDelete()
+        save(deleted, in: taskStore)
+    }
+
+    // MARK: Gewohnheiten
+
+    func addHabit(name: String) {
+        let cleaned = Self.cleaned(name)
+        guard !cleaned.isEmpty else { return }
+        let habit = Habit(
+            ownerID: userID,
+            name: String(cleaned.prefix(200)),
+            sortIndex: SortIndex.between(habits.map(\.sortIndex).max(), nil))
+        save(habit, in: habitStore)
+    }
+
+    func delete(_ habit: Habit) {
+        var deleted = habit
+        deleted.softDelete()
+        save(deleted, in: habitStore)
+    }
+
+    func isChecked(_ habit: Habit, day: String) -> Bool {
+        checks[habit.id]?.contains(day) ?? false
+    }
+
+    func streak(of habit: Habit) -> Int {
+        StudyDay.streak(checked: checks[habit.id] ?? [])
+    }
+
+    func toggle(_ habit: Habit, day: String) {
+        let wasChecked = isChecked(habit, day: day)
+        // Sofort sichtbar, auch bevor der Speicher sich meldet.
+        if wasChecked {
+            checks[habit.id]?.remove(day)
+        } else {
+            checks[habit.id, default: []].insert(day)
+        }
+        let store = checkStore, userID = userID
+        Task {
+            do {
+                let id = HabitCheck.id(habitID: habit.id, day: day)
+                var check = await store.entry(id: id)?.record
+                    ?? HabitCheck(ownerID: userID, habitID: habit.id, day: day)
+                if wasChecked {
+                    check.softDelete()
+                } else {
+                    check.restore()
+                    check.touch()
+                }
+                try await store.saveLocal(check)
+                onChange?()
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+}

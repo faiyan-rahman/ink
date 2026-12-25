@@ -27,6 +27,7 @@ struct LibraryGrid: View {
         case .all: return "Alle Notizbücher"
         case .recent: return "Zuletzt geöffnet"
         case .pdfs: return "PDFs"
+        case .study: return "Lernen"
         case .trash: return "Papierkorb"
         case .folder: return folder?.name ?? "Planet"
         }
@@ -36,7 +37,7 @@ struct LibraryGrid: View {
         switch selection {
         case .all: return model.planets
         case .folder(let id): return model.moons(of: id)
-        case .recent, .pdfs, .trash: return []
+        case .recent, .pdfs, .study, .trash: return []
         }
     }
 
@@ -45,6 +46,7 @@ struct LibraryGrid: View {
         case .all: return model.notebooks
         case .recent: return model.recent
         case .pdfs: return model.pdfNotebooks
+        case .study: return []
         case .trash: return model.deletedNotebooks
         case .folder(let id): return model.notebooks(in: id)
         }
@@ -204,6 +206,8 @@ struct LibraryGrid: View {
             AstronautEmptyState(title: "Noch nichts geöffnet", message: "Zuletzt geöffnete Notizbücher erscheinen hier.")
         case .pdfs:
             AstronautEmptyState(title: "Noch keine PDFs", message: "Tippe auf „Neu“ und importiere eine PDF\noder eine Word-Datei, um darauf zu schreiben.")
+        case .study:
+            EmptyView() // hat seine eigene Ansicht
         case .trash:
             AstronautEmptyState(title: "Alles aufgeräumt", message: "Der Papierkorb ist leer.")
         case .folder:
