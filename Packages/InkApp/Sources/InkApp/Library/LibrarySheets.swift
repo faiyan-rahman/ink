@@ -310,6 +310,21 @@ struct AccountSheet: View {
                     }
                     Button("Jetzt synchronisieren") { model.syncNow() }
                 }
+                Section("Handschrift-Backup") {
+                    LabeledContent("Gesicherte Seiten", value: "\(model.backupSafePages)")
+                    if model.backupWaitingPages > 0 {
+                        LabeledContent("Warten auf Sicherung", value: "\(model.backupWaitingPages)")
+                    }
+                    if let date = model.lastBackupDate {
+                        LabeledContent("Zuletzt vollständig", value: date.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    if let error = model.lastBackupError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
                 Section("Entwickler") {
                     NavigationLink("Canvas-Test") {
                         CanvasSmokeTestView(blobs: session.blobs, userID: model.userID)

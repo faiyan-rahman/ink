@@ -31,6 +31,14 @@ final class LibraryModel {
     private(set) var pages: [Page] = []
     private(set) var syncState: SyncState = .idle(nil)
     private(set) var lastSyncError: String?
+    /// So viele Seiten sind mit ihrer Handschrift in der Cloud.
+    private(set) var backupSafePages = 0
+    /// So viele Seiten konnten beim letzten Lauf nicht gesichert werden.
+    private(set) var backupWaitingPages = 0
+    private(set) var lastBackupDate: Date?
+    private(set) var lastBackupError: String?
+    /// Datei einer Seite wurde aus der Cloud ersetzt (der offene Editor lädt neu).
+    @ObservationIgnored var onPageFileChanged: (@MainActor (UUID) -> Void)?
 
     let userID: UUID
 
@@ -40,6 +48,8 @@ final class LibraryModel {
     private let notebookEngine: SyncEngine<Notebook>
     private let pageStore: FileSyncStore<Page>
     private let pageEngine: SyncEngine<Page>
+    private let backup: PageBackup
+    @ObservationIgnored private var backupDelay: Task<Void, Never>?
     @ObservationIgnored private var pagesLoaded = false
     @ObservationIgnored private var waitingForPages: Set<UUID> = []
     private var scheduler: SyncScheduler?
@@ -57,6 +67,9 @@ final class LibraryModel {
         notebookEngine = SyncEngine(store: notebookStore, remote: SupabaseRemoteTable<Notebook>(backend: backend))
         pageStore = FileSyncStore<Page>(fileURL: directory.appending(path: "pages.json"))
         pageEngine = SyncEngine(store: pageStore, remote: SupabaseRemoteTable<Page>(backend: backend))
+        backup = PageBackup(
+            blobs: SupabaseBlobStore(backend: backend),
+            manifestURL: directory.appending(path: "page-backup.json"))
         scheduler = SyncScheduler { [weak self] in
             await self?.runSync()
         }
@@ -85,6 +98,17 @@ final class LibraryModel {
 
     func syncNow() {
         Task { await scheduler?.syncNow() }
+    }
+
+    /// Eine Seite wurde auf dem Gerät gespeichert. Beim Schreiben warten, bis
+    /// eine Pause entsteht; Schließen und App-Wechsel sichern sofort.
+    func pageSaved() {
+        backupDelay?.cancel()
+        backupDelay = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            self?.syncNow()
+        }
     }
 
     // MARK: Abfragen
@@ -293,6 +317,46 @@ final class LibraryModel {
         } catch {
             lastSyncError = error.localizedDescription
             syncState = .offline
+        }
+        await runBackup() // auch offline: Fehler zeigen und später erneut versuchen
+    }
+
+    /// Handschrift sichern oder zurückholen. Liest die Seiten direkt aus dem
+    /// Speicher, damit gerade empfangene Seiten (nach Neuinstallation) dabei sind.
+    private func runBackup() async {
+        moveLegacyPages()
+        let stored = await pageStore.allEntries().map(\.record).filter { !$0.isDeleted }
+        let items = stored.map { page in
+            PageBackupItem(
+                page: page,
+                fileURL: InkEditorModel.pageFileURL(notebookID: page.notebookID, pageID: page.id))
+        }
+        let report = await backup.run(items)
+
+        for page in stored where page.drawingPath == nil && report.uploaded.contains(page.id) {
+            var updated = page
+            updated.drawingPath = page.defaultDrawingPath.path
+            updated.touch()
+            save(updated, in: pageStore)
+        }
+        for pageID in report.changedOnDevice {
+            onPageFileChanged?(pageID)
+        }
+        backupSafePages = report.safeCount
+        backupWaitingPages = report.failures.count
+        lastBackupError = report.failures.values.first
+        if report.failures.isEmpty { lastBackupDate = Date() }
+    }
+
+    /// Notizbücher aus der Zeit vor den Seiten: Ihre Striche liegen in einer
+    /// alten Datei, die sonst erst beim Öffnen umzieht und so nie gesichert würde.
+    private func moveLegacyPages() {
+        for notebook in notebooks where InkEditorModel.hasLegacyPage(notebookID: notebook.id) {
+            ensurePages(for: notebook.id)
+            let list = pages(in: notebook.id)
+            if list.count > 1, InkEditorModel.moveLegacyPage(notebookID: notebook.id, to: list[1].id) {
+                onPageFileChanged?(list[1].id) // falls diese Seite gerade offen ist
+            }
         }
     }
 

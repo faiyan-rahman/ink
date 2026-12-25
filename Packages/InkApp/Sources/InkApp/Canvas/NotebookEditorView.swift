@@ -4,8 +4,8 @@ import UIKit
 
 /// Zustand des Editors: Werkzeug, Farben, Einstellungen pro Stift, Seiten.
 /// Stift-Einstellungen und Farben merkt sich die App (UserDefaults).
-/// Die Striche jeder Seite liegen als Datei auf dem Gerät
-/// (Cloud-Speicher folgt in Phase B).
+/// Die Striche jeder Seite liegen als Datei auf dem Gerät; `PageBackup`
+/// sichert diese Dateien in der Cloud.
 @MainActor
 @Observable
 final class InkEditorModel {
@@ -32,6 +32,8 @@ final class InkEditorModel {
     @ObservationIgnored private var canvases: [UUID: InkCanvasView] = [:]
     @ObservationIgnored private var pending: [UUID: [Stroke]] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// Neue Striche liegen jetzt in einer Datei und können gesichert werden.
+    @ObservationIgnored var onSaved: (@MainActor () -> Void)?
 
     init() {
         restorePreferences()
@@ -216,6 +218,7 @@ final class InkEditorModel {
     /// Alles Ungespeicherte sofort schreiben (z. B. beim Verlassen des Notizbuchs).
     func saveNow() {
         saveTask?.cancel()
+        let hadChanges = !pending.isEmpty
         for (pageID, strokes) in pending {
             guard let url = fileURL(for: pageID) else { continue }
             do {
@@ -226,18 +229,43 @@ final class InkEditorModel {
             }
         }
         pending = [:]
+        if hadChanges { onSaved?() }
+    }
+
+    /// Die Datei einer Seite wurde aus der Cloud ersetzt. Striche, die die
+    /// offene Seite schon hat, bleiben dabei erhalten.
+    func reloadFromDisk(pageID: UUID) {
+        guard let canvas = canvases[pageID] else { return }
+        let onDisk = fileStrokes(for: pageID)
+        let merged = PageBackup.merged(remote: onDisk, local: canvas.strokes)
+        canvas.load(merged)
+        pending[pageID] = merged.count == onDisk.count ? nil : merged
+        if pending[pageID] != nil { saveNow() }
+        if pageID == currentPageID { refreshHistory() }
     }
 
     /// Früher gab es nur eine Datei pro Notizbuch – sie wird zur ersten Seite.
     func migrateLegacyPage(to pageID: UUID) {
-        guard let notebookID, let target = fileURL(for: pageID) else { return }
-        let legacy = Self.directory(for: notebookID).appending(path: "page-1.esro")
-        let files = FileManager.default
-        guard files.fileExists(atPath: legacy.path(percentEncoded: false)),
-              !files.fileExists(atPath: target.path(percentEncoded: false))
-        else { return }
-        try? files.moveItem(at: legacy, to: target)
+        guard let notebookID, Self.moveLegacyPage(notebookID: notebookID, to: pageID) else { return }
         canvases[pageID]?.load(strokes(for: pageID))
+    }
+
+    static func hasLegacyPage(notebookID: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: legacyPageURL(notebookID: notebookID).path(percentEncoded: false))
+    }
+
+    /// Gibt zurück, ob die alte Datei umgezogen ist.
+    @discardableResult
+    static func moveLegacyPage(notebookID: UUID, to pageID: UUID) -> Bool {
+        let target = pageFileURL(notebookID: notebookID, pageID: pageID)
+        guard hasLegacyPage(notebookID: notebookID),
+              !FileManager.default.fileExists(atPath: target.path(percentEncoded: false))
+        else { return false }
+        return (try? FileManager.default.moveItem(at: legacyPageURL(notebookID: notebookID), to: target)) != nil
+    }
+
+    private static func legacyPageURL(notebookID: UUID) -> URL {
+        directory(for: notebookID).appending(path: "page-1.esro")
     }
 
     /// Vorschaubild einer Seite (Papier + Striche).
@@ -259,6 +287,10 @@ final class InkEditorModel {
 
     private func strokes(for pageID: UUID) -> [Stroke] {
         if let unsaved = pending[pageID] { return unsaved }
+        return fileStrokes(for: pageID)
+    }
+
+    private func fileStrokes(for pageID: UUID) -> [Stroke] {
         guard let url = fileURL(for: pageID),
               let data = try? Data(contentsOf: url),
               let strokes = try? InkCodec.decode(data)
@@ -267,7 +299,11 @@ final class InkEditorModel {
     }
 
     private func fileURL(for pageID: UUID) -> URL? {
-        notebookID.map { Self.directory(for: $0).appending(path: "\(pageID.lowercasedString).esro") }
+        notebookID.map { Self.pageFileURL(notebookID: $0, pageID: pageID) }
+    }
+
+    static func pageFileURL(notebookID: UUID, pageID: UUID) -> URL {
+        directory(for: notebookID).appending(path: "\(pageID.lowercasedString).esro")
     }
 
     static func directory(for notebookID: UUID) -> URL {
@@ -348,6 +384,7 @@ struct NotebookEditorView: View {
     @State private var jumpTo: UUID?
     @State private var showPages = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let notebook = model.notebook(notebookID)
@@ -413,13 +450,24 @@ struct NotebookEditorView: View {
         }
         .task {
             editor.open(notebookID: notebookID)
+            editor.onSaved = { [model] in model.pageSaved() }
+            model.onPageFileChanged = { [editor] pageID in editor.reloadFromDisk(pageID: pageID) }
             model.ensurePages(for: notebookID)
             if let notebook { model.markOpened(notebook) }
         }
         .onChange(of: pages.map(\.id), initial: true) { _, ids in
             if ids.count > 1 { editor.migrateLegacyPage(to: ids[1]) }
         }
-        .onDisappear { editor.saveNow() }
+        .onChange(of: scenePhase) { _, phase in
+            // Die App kann jederzeit beendet werden: Seite schreiben und sichern.
+            if phase != .active { editor.saveNow() }
+            if phase == .background { model.syncNow() }
+        }
+        .onDisappear {
+            editor.saveNow()
+            model.onPageFileChanged = nil
+            model.syncNow()
+        }
     }
 
     private func pageLabel(count: Int) -> String {

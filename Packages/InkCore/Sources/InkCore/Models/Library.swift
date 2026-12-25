@@ -160,8 +160,8 @@ public struct Notebook: SyncableRecord {
 
 // MARK: - Page
 
-/// Eine Seite. Die eigentliche Zeichnung (PKDrawing.dataRepresentation())
-/// liegt in Storage unter `drawingPath` – InkCore kennt PencilKit nicht.
+/// Eine Seite. Die Striche (`InkCodec`) liegen auf dem Gerät und als Sicherung
+/// in Storage unter `drawingPath`. `nil` = noch nie hochgeladen.
 public struct Page: SyncableRecord {
     public static let tableName = "pages"
 

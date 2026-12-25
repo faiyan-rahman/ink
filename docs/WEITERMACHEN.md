@@ -1,8 +1,8 @@
 # Weitermachen – Stand und Startroutine
 
-## Stand (24.12.2026)
+## Stand (25.12.2026)
 
-✅ Setup komplett: App baut und läuft auf dem iPad, Login + Storage-Upload/-Download + RLS-Test ok, beide Migrationen remote, InkCore-Tests 41/41.
+✅ Setup komplett: App baut und läuft auf dem iPad, Login + Storage-Upload/-Download + RLS-Test ok, beide Migrationen remote, InkCore-Tests laufen lokal.
 
 ## Startroutine
 
@@ -36,6 +36,6 @@
 
 ## Offen
 
-1. InkSync: Offline-Queue + Repositories
-2. Bibliothek (Ordner/Notizbücher) → Canvas + Werkzeuge → PDFs → Notizen-Editor → Kalender → Schriften
-3. „Confirm email“ im Dashboard vor einer Veröffentlichung wieder einschalten
+Der aktuelle Plan steht in `docs/ROADMAP.md`. Als Nächstes: Handschrift-Backup auf dem iPad prüfen, dann die fehlenden Werkzeuge aus Phase A.
+
+„Confirm email“ im Dashboard vor einer Veröffentlichung wieder einschalten.

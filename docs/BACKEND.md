@@ -41,7 +41,8 @@ Grenze: Geht eine Geräteuhr falsch, stimmt LWW nicht. Später ggf. Hybrid Logic
 ## Echtzeit
 
 - **Striche:** privater Broadcast-Kanal `page:<uuid>` pro Seite (`InkCore/Sync/StrokeDelta.swift`). Nur fertige Striche, keine Einzelpunkte. Die RLS-Policies auf `realtime.messages` erlauben Senden/Empfangen nur, wenn dir die Seite gehört. Client: `supabase.channel(RealtimeTopic.page(id)) { $0.isPrivate = true }`.
-- **Seite speichern:** ein paar Sekunden nach dem letzten Strich PKDrawing-Daten nach Storage (`drawings/<owner>/<page>.drawing`, upsert), dann die `pages`-Zeile updaten (→ `version` steigt). Andere Geräte laden neu, wenn `version` größer ist als die, auf der ihre Deltas basieren.
+- **Seite sichern (umgesetzt, `PageBackup`):** nach einer Schreibpause von 20 s, beim Schließen und beim App-Wechsel die `InkCodec`-Datei nach Storage (`drawings/<owner>/<page>.drawing`, upsert), dann `drawing_path` in der `pages`-Zeile setzen. Fehlt die Datei auf dem Gerät, kommt sie zurück. Hat ein Gerät den Cloud-Stand nie gesehen, werden die Striche zusammengeführt statt überschrieben. Grenze bis Phase C: Schreiben zwei Geräte abwechselnd auf derselben Seite, gewinnt der letzte Upload.
+- **Live-Übertragung (Phase C, noch offen):** Nach dem Upload steigt `version` der `pages`-Zeile. Andere Geräte laden neu, wenn `version` größer ist als die, auf der ihre Deltas basieren.
 - **Bibliothek:** Postgres Changes auf allen Tabellen (Publication `supabase_realtime`). RLS gilt auch dort.
 
 ## Sicherheit
