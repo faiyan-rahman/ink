@@ -209,6 +209,7 @@ struct CardSideEditor: View {
     let accent: Color
 
     @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotos = false
     @FocusState private var textFocused: Bool
 
     private var showsWindow: Bool { draft.showsDrawing || draft.background != nil || draft.pad.hasInk }
@@ -249,6 +250,7 @@ struct CardSideEditor: View {
             }
             contentChips
         }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             photoItem = nil
@@ -291,10 +293,9 @@ struct CardSideEditor: View {
                 draft.showsDrawing.toggle()
                 textFocused = false
             }
-            PhotosPicker(selection: $photoItem, matching: .images) {
-                chipLabel(draft.background == nil ? "Bild" : "Anderes Bild", systemImage: "photo", isOn: draft.background != nil)
+            chip(draft.background == nil ? "Bild" : "Anderes Bild", systemImage: "photo", isOn: draft.background != nil) {
+                showPhotos = true
             }
-            .buttonStyle(.plain)
             if draft.background != nil {
                 Button {
                     draft.background = nil
