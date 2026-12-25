@@ -27,10 +27,16 @@ final class InkEditorModel {
     /// Lasso: auf der aktuellen Seite ist etwas ausgewählt.
     private(set) var hasSelection = false
     private(set) var recognizeShapes = true
+    /// Ausgewählte Textblase oder Sticker auf der aktuellen Seite.
+    private(set) var selectedElement: PageElement?
+    /// Aussehen der nächsten Textblase: die zuletzt benutzte Einstellung.
+    private(set) var textStyle = PageElement()
+    /// Verschiebung der Werkzeugleiste gegenüber unten in der Mitte.
+    private(set) var toolbarOffset = CGSize.zero
 
     @ObservationIgnored private var notebookID: UUID?
     @ObservationIgnored private var canvases: [UUID: InkCanvasView] = [:]
-    @ObservationIgnored private var pending: [UUID: [Stroke]] = [:]
+    @ObservationIgnored private var pending: [UUID: PageContent] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Neue Striche liegen jetzt in einer Datei und können gesichert werden.
     @ObservationIgnored var onSaved: (@MainActor () -> Void)?
@@ -81,7 +87,38 @@ final class InkEditorModel {
         savePreferences()
     }
 
+    func selectTextTool() {
+        tool = .elements
+    }
+
+    func addSticker(_ sticker: String) {
+        tool = .elements
+        applyToolsToAll()
+        currentCanvas?.addSticker(sticker)
+    }
+
+    func updateSelectedElement(_ change: (inout PageElement) -> Void) {
+        currentCanvas?.updateSelectedElement(change)
+        if let selectedElement, selectedElement.kind == .text {
+            textStyle = textStyle.withStyle(of: selectedElement)
+            savePreferences()
+        }
+    }
+
+    func deleteSelectedElement() { currentCanvas?.deleteSelectedElement() }
+    func duplicateSelectedElement() { currentCanvas?.duplicateSelectedElement() }
+    func deselectElement() { currentCanvas?.deselectElement() }
+
+    func setToolbarOffset(_ offset: CGSize) {
+        toolbarOffset = offset
+        savePreferences()
+    }
+
     func selectColor(_ color: InkColor) {
+        if selectedElement != nil {
+            updateSelectedElement { $0.color = color } // Farbe des ausgewählten Textes
+            return
+        }
         if tool == .lasso, hasSelection {
             currentCanvas?.recolorSelection(color) // Auswahl umfärben
             return
@@ -159,12 +196,17 @@ final class InkEditorModel {
             guard let self, pageID == self.currentPageID else { return }
             self.hasSelection = selected
         }
-        canvas.load(strokes(for: pageID))
+        canvas.onElementChange = { [weak self] element in
+            guard let self, pageID == self.currentPageID else { return }
+            self.selectedElement = element
+        }
+        canvas.load(content(for: pageID))
         if pageID == currentPageID { refreshHistory() }
     }
 
     /// Der Pager entlädt eine Seite (zu weit weggeblättert).
     func release(pageID: UUID) {
+        canvases[pageID]?.deselectElement()
         saveNow()
         canvases[pageID] = nil
     }
@@ -172,7 +214,9 @@ final class InkEditorModel {
     func setCurrentPage(index: Int, id: UUID) {
         if id != currentPageID {
             currentCanvas?.clearSelection()
+            currentCanvas?.deselectElement()
             hasSelection = false
+            selectedElement = nil
         }
         currentPageIndex = index
         currentPageID = id
@@ -189,6 +233,7 @@ final class InkEditorModel {
         canvas.eraserRadius = eraserMillimeters * PenSettings.pointsPerMillimeter
         canvas.allowsFingerDrawing = fingerDrawing
         canvas.recognizesShapes = recognizeShapes
+        canvas.newTextStyle = textStyle
     }
 
     func applyToolsToAll() {
@@ -206,7 +251,7 @@ final class InkEditorModel {
             canUndo = document.canUndo
             canRedo = document.canRedo
         }
-        pending[pageID] = document.strokes
+        pending[pageID] = document.content
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -219,11 +264,11 @@ final class InkEditorModel {
     func saveNow() {
         saveTask?.cancel()
         let hadChanges = !pending.isEmpty
-        for (pageID, strokes) in pending {
+        for (pageID, content) in pending {
             guard let url = fileURL(for: pageID) else { continue }
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try InkCodec.encode(strokes).write(to: url, options: .atomic)
+                try InkCodec.encode(content).write(to: url, options: .atomic)
             } catch {
                 print("Seite speichern fehlgeschlagen: \(error)")
             }
@@ -236,10 +281,10 @@ final class InkEditorModel {
     /// offene Seite schon hat, bleiben dabei erhalten.
     func reloadFromDisk(pageID: UUID) {
         guard let canvas = canvases[pageID] else { return }
-        let onDisk = fileStrokes(for: pageID)
-        let merged = PageBackup.merged(remote: onDisk, local: canvas.strokes)
+        let onDisk = fileContent(for: pageID)
+        let merged = PageContent.merged(remote: onDisk, local: canvas.document.content)
         canvas.load(merged)
-        pending[pageID] = merged.count == onDisk.count ? nil : merged
+        pending[pageID] = merged.itemCount == onDisk.itemCount ? nil : merged
         if pending[pageID] != nil { saveNow() }
         if pageID == currentPageID { refreshHistory() }
     }
@@ -247,7 +292,7 @@ final class InkEditorModel {
     /// Früher gab es nur eine Datei pro Notizbuch – sie wird zur ersten Seite.
     func migrateLegacyPage(to pageID: UUID) {
         guard let notebookID, Self.moveLegacyPage(notebookID: notebookID, to: pageID) else { return }
-        canvases[pageID]?.load(strokes(for: pageID))
+        canvases[pageID]?.load(content(for: pageID))
     }
 
     static func hasLegacyPage(notebookID: UUID) -> Bool {
@@ -273,29 +318,32 @@ final class InkEditorModel {
         let size = CGSize(width: page.width, height: page.height)
         let scale = width / size.width
         let spec = PaperSpec(encoded: page.template)
-        let strokes = canvases[page.id]?.strokes ?? strokes(for: page.id)
+        let content = canvases[page.id]?.document.content ?? content(for: page.id)
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: size.height * scale))
         return renderer.image { context in
             let cg = context.cgContext
             cg.scaleBy(x: scale, y: scale)
             PaperRenderer.draw(spec, in: cg, size: size, dirty: CGRect(origin: .zero, size: size))
-            for stroke in strokes {
+            for stroke in content.strokes {
                 InkRenderer.fill(InkRenderer.path(for: stroke), stroke: stroke, in: cg)
+            }
+            for element in content.elements {
+                ElementStyle.draw(element, in: cg)
             }
         }
     }
 
-    private func strokes(for pageID: UUID) -> [Stroke] {
+    private func content(for pageID: UUID) -> PageContent {
         if let unsaved = pending[pageID] { return unsaved }
-        return fileStrokes(for: pageID)
+        return fileContent(for: pageID)
     }
 
-    private func fileStrokes(for pageID: UUID) -> [Stroke] {
+    private func fileContent(for pageID: UUID) -> PageContent {
         guard let url = fileURL(for: pageID),
               let data = try? Data(contentsOf: url),
-              let strokes = try? InkCodec.decode(data)
-        else { return [] }
-        return strokes
+              let content = try? InkCodec.decodeContent(data)
+        else { return PageContent() }
+        return content
     }
 
     private func fileURL(for pageID: UUID) -> URL? {
@@ -322,6 +370,9 @@ final class InkEditorModel {
         var eraserMillimeters: Double
         var fingerDrawing: Bool
         var recognizeShapes: Bool?
+        var textStyle: PageElement?
+        var toolbarX: Double?
+        var toolbarY: Double?
     }
 
     private static let preferencesKey = "esro.editor.preferences"
@@ -334,7 +385,10 @@ final class InkEditorModel {
             eraserPartial: lastEraserPartial,
             eraserMillimeters: eraserMillimeters,
             fingerDrawing: fingerDrawing,
-            recognizeShapes: recognizeShapes)
+            recognizeShapes: recognizeShapes,
+            textStyle: textStyle,
+            toolbarX: Double(toolbarOffset.width),
+            toolbarY: Double(toolbarOffset.height))
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.preferencesKey)
         }
@@ -344,6 +398,8 @@ final class InkEditorModel {
         guard let data = UserDefaults.standard.data(forKey: Self.preferencesKey),
               let prefs = try? JSONDecoder().decode(Preferences.self, from: data)
         else { return }
+        if let style = prefs.textStyle { textStyle = style }
+        toolbarOffset = CGSize(width: prefs.toolbarX ?? 0, height: prefs.toolbarY ?? 0)
         for (key, value) in prefs.settings {
             if let pen = PenKind(rawValue: key) { penSettings[pen] = value }
         }
@@ -402,24 +458,7 @@ struct NotebookEditorView: View {
         ZStack(alignment: .bottom) {
             NotebookPagerRepresentable(editor: editor, pages: infos, jumpTo: $jumpTo)
                 .ignoresSafeArea(edges: .bottom)
-            VStack(spacing: 10) {
-                if editor.hasSelection {
-                    SelectionBar(editor: editor)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if editor.tool == .pipette {
-                    Label("Tippe auf eine Linie, um ihre Farbe zu übernehmen", systemImage: "eyedropper")
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .esroGlass(in: Capsule())
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                InkToolbar(editor: editor)
-            }
-            .padding(.bottom, 18)
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.tool)
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.hasSelection)
+            ToolDock(editor: editor)
         }
         .overlay(alignment: .top) {
             EditorTopBar(
@@ -428,6 +467,7 @@ struct NotebookEditorView: View {
                 editor: editor,
                 canDeletePage: editor.currentPageIndex > 0,
                 onBack: {
+                    editor.deselectElement()
                     editor.saveNow()
                     dismiss()
                 },
@@ -464,6 +504,7 @@ struct NotebookEditorView: View {
             if phase == .background { model.syncNow() }
         }
         .onDisappear {
+            editor.deselectElement()
             editor.saveNow()
             model.onPageFileChanged = nil
             model.syncNow()
@@ -499,7 +540,7 @@ struct NotebookPagerRepresentable: UIViewRepresentable {
 
     func updateUIView(_ pager: NotebookPagerView, context: Context) {
         // Diese Werte lesen, damit SwiftUI bei Änderungen neu aktualisiert.
-        _ = (editor.tool, editor.color, editor.settings, editor.eraserMillimeters, editor.recognizeShapes)
+        _ = (editor.tool, editor.color, editor.settings, editor.eraserMillimeters, editor.recognizeShapes, editor.textStyle)
         pager.fingerDrawing = editor.fingerDrawing
         pager.setPages(pages)
         editor.applyToolsToAll()
@@ -511,15 +552,90 @@ struct NotebookPagerRepresentable: UIViewRepresentable {
 
 // MARK: - Werkzeugleiste
 
+/// Die Leisten unten, zusammen frei verschiebbar. Bleibt immer ganz im Bild,
+/// auch wenn die Tastatur auftaucht oder das iPad gedreht wird.
+struct ToolDock: View {
+    let editor: InkEditorModel
+
+    @State private var dockSize = CGSize.zero
+    @State private var dragStart: CGSize?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let range = movableRange(in: proxy.size)
+            VStack(spacing: 10) {
+                if let element = editor.selectedElement {
+                    ElementBar(editor: editor, element: element)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if editor.hasSelection {
+                    SelectionBar(editor: editor)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if editor.tool == .pipette {
+                    Label("Tippe auf eine Linie, um ihre Farbe zu übernehmen", systemImage: "eyedropper")
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .esroGlass(in: Capsule())
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if editor.tool == .elements, editor.selectedElement == nil {
+                    Label("Tippe auf die Seite, um Text zu schreiben", systemImage: "textformat")
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .esroGlass(in: Capsule())
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                InkToolbar(
+                    editor: editor,
+                    onDrag: { translation in
+                        let start = dragStart ?? editor.toolbarOffset
+                        dragStart = start
+                        editor.setToolbarOffset(CGSize(
+                            width: start.width + translation.width,
+                            height: start.height + translation.height))
+                    },
+                    onDragEnd: { dragStart = nil },
+                    onReset: {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                            editor.setToolbarOffset(.zero)
+                        }
+                    })
+            }
+            .padding(.bottom, 18)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { dockSize = $0 }
+            .offset(
+                x: min(range.x, max(-range.x, editor.toolbarOffset.width)),
+                y: max(-range.y, min(0, editor.toolbarOffset.height)))
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.tool)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.hasSelection)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.selectedElement?.id)
+        }
+    }
+
+    private func movableRange(in size: CGSize) -> (x: CGFloat, y: CGFloat) {
+        (max(0, (size.width - dockSize.width) / 2), max(0, size.height - dockSize.height - 8))
+    }
+}
+
 /// Stift und Radierer nebeneinander. Nochmals antippen öffnet die Einstellungen.
 struct InkToolbar: View {
     let editor: InkEditorModel
+    let onDrag: (CGSize) -> Void
+    let onDragEnd: () -> Void
+    let onReset: () -> Void
 
     @State private var showPenOptions = false
     @State private var showEraserOptions = false
+    @State private var showStickers = false
 
     var body: some View {
         HStack(spacing: 4) {
+            grip
+
             toolButton("Stift", selected: editor.isPen) {
                 if editor.isPen { showPenOptions = true } else { editor.selectPen(editor.lastPen) }
             } label: {
@@ -542,6 +658,26 @@ struct InkToolbar: View {
                 editor.selectLasso()
             } label: {
                 ToolIcon(kind: .lasso)
+            }
+
+            toolButton("Text", selected: editor.tool == .elements) {
+                editor.selectTextTool()
+            } label: {
+                Image(systemName: "textformat")
+                    .font(.system(size: 19, weight: .medium))
+            }
+
+            toolButton("Sticker", selected: false) {
+                showStickers = true
+            } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 21))
+            }
+            .popover(isPresented: $showStickers, arrowEdge: .bottom) {
+                StickerPicker { sticker in
+                    showStickers = false
+                    editor.addSticker(sticker)
+                }
             }
 
             divider
@@ -575,6 +711,21 @@ struct InkToolbar: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .esroGlass(in: Capsule())
+    }
+
+    /// Griff zum Verschieben. Zweimal tippen bringt die Leiste zurück nach unten.
+    private var grip: some View {
+        Image(systemName: "circle.grid.2x3.fill")
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .frame(width: 26, height: 44)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { onDrag($0.translation) }
+                    .onEnded { _ in onDragEnd() })
+            .onTapGesture(count: 2, perform: onReset)
+            .accessibilityLabel("Leiste verschieben")
     }
 
     private var customColor: Binding<Color> {

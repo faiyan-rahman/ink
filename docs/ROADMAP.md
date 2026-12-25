@@ -4,7 +4,7 @@ Stand: 25.12.2026. Reihenfolge nach Wirkung: erst Datensicherheit und Fundament,
 
 | Phase | Inhalt | Status |
 |---|---|---|
-| **A · Schreibwerkzeuge** | Stifte, Radierer, Pipette, Stärke in mm, Stabilisierung · **Seiten 2.0** (mehrere Seiten, Deckblatt, Formate, Oxford-Papier, Papierfarben) · Text, Bilder, Lern-Timer · verschiebbare Leiste, Lasso, Formerkennung · Lineal, Haftnotizen, Laser | in Arbeit |
+| **A · Schreibwerkzeuge** | Nächste Wünsche: Tabs für offene Notizbücher, neues Lineal, Foto-Sticker · Stifte, Radierer, Pipette, Stärke in mm, Stabilisierung · **Seiten 2.0** (mehrere Seiten, Deckblatt, Formate, Oxford-Papier, Papierfarben) · Text, Bilder, Lern-Timer · verschiebbare Leiste, Lasso, Formerkennung · Lineal, Haftnotizen, Laser | in Arbeit |
 | **B · Echte Notizbücher** | **Seiten in die Cloud** (Storage, Backup + Wiederherstellung) · Register/Inhaltsverzeichnis, Lesezeichen, PDF-Export (druckfertig) | Backup in Arbeit, vorgezogen |
 | **C · Live-Übertragung** ⭐ | iPad → iPhone/Mac live, „Folgen“-Modus, Präsenz („iPad schreibt gerade …“) | |
 | **D · Premium-Optik** | 3D-Notizbücher, 20+ Cover (eigenes Foto), Lieblingsplaneten, eigene Planeten, Haptik, Übergänge | zwischendurch |

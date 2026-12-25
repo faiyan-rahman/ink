@@ -7,13 +7,24 @@ import Foundation
 /// Kopieren ihre Daten teilen, solange niemand sie ändert.
 public struct InkDocument: Hashable, Sendable {
     public private(set) var strokes: [Stroke]
-    private var undoStack: [[Stroke]] = []
-    private var redoStack: [[Stroke]] = []
+    public private(set) var elements: [PageElement]
+    private var undoStack: [PageContent] = []
+    private var redoStack: [PageContent] = []
 
     public static let undoLimit = 100
 
-    public init(strokes: [Stroke] = []) {
+    public init(strokes: [Stroke] = [], elements: [PageElement] = []) {
         self.strokes = strokes
+        self.elements = elements
+    }
+
+    public init(content: PageContent) {
+        self.init(strokes: content.strokes, elements: content.elements)
+    }
+
+    /// Alles, was gespeichert werden muss.
+    public var content: PageContent {
+        PageContent(strokes: strokes, elements: elements)
     }
 
     public var canUndo: Bool { !undoStack.isEmpty }
@@ -21,9 +32,19 @@ public struct InkDocument: Hashable, Sendable {
 
     /// Jetzigen Stand merken (vor einer Änderung bzw. zu Beginn einer Geste).
     public mutating func checkpoint() {
-        undoStack.append(strokes)
+        undoStack.append(content)
         if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
         redoStack.removeAll()
+    }
+
+    /// Letzten Merkpunkt verwerfen, weil doch nichts geändert wurde.
+    public mutating func discardLastCheckpoint() {
+        _ = undoStack.popLast()
+    }
+
+    /// Textblasen und Sticker ändern, ohne eigenen Rückgängig-Schritt.
+    public mutating func mutateElements(_ change: (inout [PageElement]) -> Void) {
+        change(&elements)
     }
 
     /// Ändern ohne eigenen Rückgängig-Schritt (z. B. während ein Radierer
@@ -52,14 +73,16 @@ public struct InkDocument: Hashable, Sendable {
 
     public mutating func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(strokes)
-        strokes = previous
+        redoStack.append(content)
+        strokes = previous.strokes
+        elements = previous.elements
     }
 
     public mutating func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(strokes)
-        strokes = next
+        undoStack.append(content)
+        strokes = next.strokes
+        elements = next.elements
     }
 
     /// Fläche aller Striche (z. B. für Vorschaubilder).
@@ -80,8 +103,13 @@ public struct InkDocument: Hashable, Sendable {
 ///   je Punkt:  x, y (Float32) · Druck, Neigung, Richtung (je UInt8) ·
 ///              Zeit in ms (UInt32)
 /// 15 Byte pro Punkt – eine voll beschriebene Seite hat meist unter 1 MB.
+///
+/// Ab Version 2 folgen Textblasen und Sticker:
+///   Länge (UInt32) · die Elemente als JSON
+/// Seiten ohne Elemente bleiben in Version 1.
 public enum InkCodec {
     public static let version: UInt16 = 1
+    static let versionWithElements: UInt16 = 2
     private static let magic: [UInt8] = Array("ESRO".utf8)
 
     public enum DecodingError: Error, Equatable {
@@ -90,7 +118,20 @@ public enum InkCodec {
         case truncated
     }
 
+    public static func encode(_ content: PageContent) throws -> Data {
+        guard !content.elements.isEmpty else { return encode(content.strokes) }
+        var out = encode(content.strokes, version: versionWithElements)
+        let elements = try JSONEncoder().encode(content.elements)
+        out.appendLE(UInt32(elements.count))
+        out.append(elements)
+        return out
+    }
+
     public static func encode(_ strokes: [Stroke]) -> Data {
+        encode(strokes, version: version)
+    }
+
+    private static func encode(_ strokes: [Stroke], version: UInt16) -> Data {
         var out = Data()
         out.reserveCapacity(10 + strokes.reduce(0) { $0 + 29 + $1.samples.count * 15 })
         out.append(contentsOf: magic)
@@ -115,10 +156,14 @@ public enum InkCodec {
     }
 
     public static func decode(_ data: Data) throws -> [Stroke] {
+        try decodeContent(data).strokes
+    }
+
+    public static func decodeContent(_ data: Data) throws -> PageContent {
         var reader = ByteReader(bytes: [UInt8](data))
         guard try reader.bytes(4) == magic else { throw DecodingError.notAnInkFile }
         let fileVersion = try reader.uint16()
-        guard fileVersion == version else { throw DecodingError.unsupportedVersion(fileVersion) }
+        guard fileVersion == version || fileVersion == versionWithElements else { throw DecodingError.unsupportedVersion(fileVersion) }
         let count = try reader.uint32()
         var strokes: [Stroke] = []
         strokes.reserveCapacity(Int(min(count, 100_000)))
@@ -144,7 +189,10 @@ public enum InkCodec {
             }
             strokes.append(Stroke(id: id, pen: pen, color: color, width: width, samples: samples))
         }
-        return strokes
+        guard fileVersion == versionWithElements else { return PageContent(strokes: strokes) }
+        let length = try reader.uint32()
+        let json = Data(try reader.bytes(Int(length)))
+        return PageContent(strokes: strokes, elements: try JSONDecoder().decode([PageElement].self, from: json))
     }
 
     private static func quantize(_ value: Double, max: Double) -> UInt8 {

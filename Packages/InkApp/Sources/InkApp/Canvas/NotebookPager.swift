@@ -59,6 +59,10 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
 
     var loadedCanvases: [InkCanvasView] { loaded.values.map(\.canvas) }
 
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view.isInsideElementOverlay ? false : super.touchesShouldCancel(in: view)
+    }
+
     func setPages(_ new: [PageInfo]) {
         guard new != pages else { return }
         let currentID = pages.indices.contains(currentIndex) ? pages[currentIndex].id : nil
@@ -228,6 +232,10 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) wird nicht benutzt")
+    }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view.isInsideElementOverlay ? false : super.touchesShouldCancel(in: view)
     }
 
     override func layoutSubviews() {

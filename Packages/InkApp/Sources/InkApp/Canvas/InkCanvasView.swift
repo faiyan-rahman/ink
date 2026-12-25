@@ -9,6 +9,8 @@ enum CanvasTool: Equatable {
     case pipette
     /// Striche einkreisen, dann verschieben, skalieren, drehen.
     case lasso
+    /// Textblasen und Sticker: Tippen legt an oder wählt aus (auch mit dem Finger).
+    case elements
 }
 
 /// Die Zeichenfläche einer Seite (Größe = Seite in Punkten).
@@ -24,6 +26,7 @@ final class InkCanvasView: UIView {
             guard tool != oldValue else { return }
             cancelGesture()
             if tool != .lasso { clearSelection() }
+            if tool != .elements { deselectElement() }
         }
     }
     /// Stift kurz halten → gerade Linie, Kreis, Rechteck, Dreieck.
@@ -48,6 +51,10 @@ final class InkCanvasView: UIView {
     var onPickColor: (@MainActor (InkColor?) -> Void)?
     /// Lasso: ob gerade etwas ausgewählt ist.
     var onSelectionChange: (@MainActor (Bool) -> Void)?
+    /// Das ausgewählte Element (`nil` = keines), auch nach jeder Änderung.
+    var onElementChange: (@MainActor (PageElement?) -> Void)?
+    /// Aussehen neuer Textblasen.
+    var newTextStyle = PageElement()
 
     private(set) var document = InkDocument()
     private var pathCache: [UUID: CGPath] = [:]
@@ -82,6 +89,13 @@ final class InkCanvasView: UIView {
     private(set) var selection: Set<UUID> = []
     private var selectionBounds: InkRect?
 
+    // Textblasen und Sticker
+    private(set) var selectedElementID: UUID?
+    private var elementOverlay: PageElementOverlay?
+    private var isNewElement = false
+    /// Änderungen über die Leiste ergeben pro Auswahl EINEN Rückgängig-Schritt.
+    private var styleUndoArmed = false
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = true
@@ -111,10 +125,11 @@ final class InkCanvasView: UIView {
 
     // MARK: Öffentlich
 
-    func load(_ strokes: [Stroke]) {
+    func load(_ content: PageContent) {
         cancelGesture()
         clearSelection()
-        document = InkDocument(strokes: strokes)
+        deselectElement()
+        document = InkDocument(content: content)
         pathCache = [:]
         setNeedsDisplay()
     }
@@ -141,6 +156,8 @@ final class InkCanvasView: UIView {
         for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer] {
             sub.contentsScale = scale
         }
+        elementOverlay?.contentScaleFactor = scale
+        elementOverlay?.zoom = zoomHint
         updateSelectionLayer()
         setNeedsDisplay()
     }
@@ -232,6 +249,135 @@ final class InkCanvasView: UIView {
     private func scaleHandle(_ box: InkRect) -> InkPoint { InkPoint(box.maxX, box.maxY) }
     private func rotateHandle(_ box: InkRect) -> InkPoint { InkPoint(box.center.x, box.minY - 28 / zoomHint) }
 
+    // MARK: Textblasen und Sticker
+
+    private func findElement(_ id: UUID?) -> PageElement? {
+        document.elements.first { $0.id == id }
+    }
+
+    private func store(_ element: PageElement) {
+        document.mutateElements { list in
+            if let index = list.firstIndex(where: { $0.id == element.id }) { list[index] = element }
+        }
+    }
+
+    /// Neuer Sticker in der Mitte der Seite, gleich ausgewählt.
+    func addSticker(_ sticker: String) {
+        deselectElement()
+        let element = PageElement(
+            kind: .sticker, text: sticker,
+            x: Double(bounds.midX), y: Double(bounds.midY), size: 72)
+        document.checkpoint()
+        document.mutateElements { $0.append(element) }
+        selectElement(element.id)
+        onChange?(document)
+    }
+
+    private func addText(at point: InkPoint) {
+        var element = PageElement(kind: .text).withStyle(of: newTextStyle)
+        element.width = min(newTextStyle.width, Double(bounds.width) - 16)
+        let box = ElementStyle.size(of: element)
+        // Linke obere Ecke dort, wo getippt wurde – aber ganz auf der Seite.
+        element.x = min(Double(bounds.width) - Double(box.width) / 2, point.x + Double(box.width) / 2)
+        element.y = min(Double(bounds.height) - Double(box.height) / 2, point.y + Double(box.height) / 2)
+        document.checkpoint()
+        document.mutateElements { $0.append(element) }
+        selectElement(element.id)
+        isNewElement = true
+        elementOverlay?.beginEditing()
+    }
+
+    private func selectElement(_ id: UUID) {
+        guard let element = findElement(id) else { return }
+        deselectElement()
+        selectedElementID = id
+        styleUndoArmed = true
+        let overlay = PageElementOverlay(element: element)
+        overlay.contentScaleFactor = contentScaleFactor
+        overlay.zoom = zoomHint
+        overlay.onBeginChange = { [weak self] in
+            guard let self, !self.isNewElement else { return }
+            self.document.checkpoint()
+        }
+        overlay.onChange = { [weak self] changed, finished in
+            guard let self else { return }
+            self.store(changed)
+            self.onElementChange?(changed)
+            if finished { self.onChange?(self.document) }
+        }
+        addSubview(overlay)
+        elementOverlay = overlay
+        setNeedsDisplay()
+        onElementChange?(element)
+    }
+
+    /// Auswahl beenden. Eine leere Textblase verschwindet dabei.
+    func deselectElement() {
+        guard let id = selectedElementID else { return }
+        elementOverlay?.removeFromSuperview()
+        elementOverlay = nil
+        selectedElementID = nil
+        if let element = findElement(id), element.kind == .text,
+           element.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            document.mutateElements { $0.removeAll { $0.id == id } }
+            if isNewElement { document.discardLastCheckpoint() }
+            onChange?(document)
+        }
+        isNewElement = false
+        setNeedsDisplay()
+        onElementChange?(nil)
+    }
+
+    /// Änderung über die Leiste (Schrift, Farbe, Größe …).
+    func updateSelectedElement(_ change: (inout PageElement) -> Void) {
+        guard var element = findElement(selectedElementID) else { return }
+        if styleUndoArmed, !isNewElement {
+            document.checkpoint()
+            styleUndoArmed = false
+        }
+        change(&element)
+        store(element)
+        elementOverlay?.update(element)
+        onElementChange?(element)
+        onChange?(document)
+    }
+
+    func deleteSelectedElement() {
+        guard let id = selectedElementID else { return }
+        elementOverlay?.removeFromSuperview()
+        elementOverlay = nil
+        selectedElementID = nil
+        if !isNewElement { document.checkpoint() }
+        isNewElement = false
+        document.mutateElements { $0.removeAll { $0.id == id } }
+        setNeedsDisplay()
+        onElementChange?(nil)
+        onChange?(document)
+    }
+
+    func duplicateSelectedElement() {
+        guard var copy = findElement(selectedElementID) else { return }
+        deselectElement()
+        copy.id = UUID()
+        copy.x = min(Double(bounds.width), copy.x + 18)
+        copy.y = min(Double(bounds.height), copy.y + 18)
+        document.checkpoint()
+        document.mutateElements { $0.append(copy) }
+        selectElement(copy.id)
+        onChange?(document)
+    }
+
+    /// Getippt mit dem Text-Werkzeug: auswählen, Auswahl beenden oder neuer Text.
+    private func tappedWithElementTool(at point: InkPoint) {
+        if let hit = document.elements.last(where: { ElementStyle.contains($0, point: point) }) {
+            selectElement(hit.id)
+        } else if selectedElementID != nil {
+            deselectElement()
+        } else {
+            addText(at: point)
+        }
+    }
+
     // MARK: Zeichnen
 
     override func draw(_ rect: CGRect) {
@@ -255,6 +401,10 @@ final class InkCanvasView: UIView {
                 InkRenderer.fill(cachedPath(for: stroke), stroke: stroke, in: ctx)
             }
         }
+        // Das ausgewählte Element zeichnet sein Rahmen selbst.
+        for element in document.elements where element.id != selectedElementID {
+            ElementStyle.draw(element, in: ctx)
+        }
     }
 
     private func cachedPath(for stroke: Stroke) -> CGPath {
@@ -268,7 +418,7 @@ final class InkCanvasView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard activeTouch == nil,
-              let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette })
+              let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette || tool == .elements })
         else { return }
         activeTouch = touch
         startTime = touch.timestamp
@@ -287,7 +437,7 @@ final class InkCanvasView: UIView {
             lastEraserPoint = point
             erase(along: [point])
             showEraser(at: point)
-        case .pipette:
+        case .pipette, .elements:
             break
         }
     }
@@ -312,7 +462,7 @@ final class InkCanvasView: UIView {
             erase(along: [lastEraserPoint ?? last] + points)
             lastEraserPoint = last
             showEraser(at: last)
-        case .pipette:
+        case .pipette, .elements:
             break
         }
     }
@@ -331,6 +481,8 @@ final class InkCanvasView: UIView {
             finishErasing()
         case .pipette:
             pickColor(at: location(of: touch))
+        case .elements:
+            tappedWithElementTool(at: location(of: touch))
         }
         holdTimer?.invalidate()
         activeTouch = nil
@@ -585,6 +737,14 @@ final class InkCanvasView: UIView {
     private func historyChanged() {
         cancelGesture()
         clearSelection()
+        // Die Auswahl gehört zum alten Stand; ohne Speichern und ohne Löschen lösen.
+        elementOverlay?.removeFromSuperview()
+        elementOverlay = nil
+        if selectedElementID != nil {
+            selectedElementID = nil
+            isNewElement = false
+            onElementChange?(nil)
+        }
         pathCache = [:]
         setNeedsDisplay()
         onChange?(document)

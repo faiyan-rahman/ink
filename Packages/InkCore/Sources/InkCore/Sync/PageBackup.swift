@@ -95,9 +95,7 @@ public actor PageBackup {
 
     /// Alle Striche beider Stände; dieselbe ID zählt nur einmal, die lokale gewinnt.
     public static func merged(remote: [Stroke], local: [Stroke]) -> [Stroke] {
-        let localByID = Dictionary(local.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let remoteIDs = Set(remote.map(\.id))
-        return remote.map { localByID[$0.id] ?? $0 } + local.filter { !remoteIDs.contains($0.id) }
+        PageContent.union(remote: remote, local: local)
     }
 
     private func process(_ item: PageBackupItem, report: inout PageBackupReport) async throws {
@@ -122,7 +120,7 @@ public actor PageBackup {
         // beim nächsten Lauf auf.
         let stamp = Self.stamp(of: item.fileURL)
         let data = try Data(contentsOf: item.fileURL)
-        _ = try InkCodec.decode(data) // Eine kaputte Datei darf kein Backup ersetzen.
+        _ = try InkCodec.decodeContent(data) // Eine kaputte Datei darf kein Backup ersetzen.
         try await blobs.put(data, at: item.remotePath)
         remember(stamp, for: item.pageID)
         report.uploaded.insert(item.pageID)
@@ -131,19 +129,20 @@ public actor PageBackup {
     private func restore(_ item: PageBackupItem, report: inout PageBackupReport) async throws {
         // Nicht gefunden: nichts zu retten. Beim nächsten Lauf wird erneut gefragt.
         guard let data = try await blobs.data(at: item.remotePath) else { return }
-        _ = try InkCodec.decode(data)
+        _ = try InkCodec.decodeContent(data)
         try Self.write(data, to: item.fileURL)
         remember(Self.stamp(of: item.fileURL), for: item.pageID)
         report.changedOnDevice.insert(item.pageID)
     }
 
     private func merge(_ item: PageBackupItem, report: inout PageBackupReport) async throws {
-        let local = try InkCodec.decode(Data(contentsOf: item.fileURL))
+        let local = try InkCodec.decodeContent(Data(contentsOf: item.fileURL))
         guard let remoteData = try await blobs.data(at: item.remotePath) else {
             try await upload(item, report: &report) // In der Cloud liegt doch nichts.
             return
         }
-        let combined = InkCodec.encode(Self.merged(remote: try InkCodec.decode(remoteData), local: local))
+        let combined = try InkCodec.encode(
+            PageContent.merged(remote: try InkCodec.decodeContent(remoteData), local: local))
         try Self.write(combined, to: item.fileURL)
         report.changedOnDevice.insert(item.pageID)
         try await upload(item, report: &report)
