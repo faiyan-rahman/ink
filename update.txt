@@ -1,0 +1,1520 @@
+=== FILE: Packages/InkCore/Sources/InkCore/Ink/PaperSpec.swift ===
+import Foundation
+
+/// Seitenformate – in Punkten (1/72 Zoll), damit sie 1:1 gedruckt werden können.
+public enum PageFormat: String, CaseIterable, Codable, Sendable {
+    case standard, a4, a5, a3, b5, letter, legal, square, widescreen
+
+    public var displayName: String {
+        switch self {
+        case .standard: "Standard"
+        case .a4: "A4"
+        case .a5: "A5"
+        case .a3: "A3"
+        case .b5: "B5"
+        case .letter: "US Letter"
+        case .legal: "US Legal"
+        case .square: "Quadrat"
+        case .widescreen: "Breitbild 16:9"
+        }
+    }
+
+    /// Größe im Hochformat (Breitbild ist von Natur aus quer).
+    public var portraitSize: (width: Double, height: Double) {
+        switch self {
+        case .standard: (612, 816)        // 3:4 wie das iPad-Display
+        case .a4: (595.28, 841.89)
+        case .a5: (419.53, 595.28)
+        case .a3: (841.89, 1190.55)
+        case .b5: (498.90, 708.66)
+        case .letter: (612, 792)
+        case .legal: (612, 1008)
+        case .square: (612, 612)
+        case .widescreen: (816, 459)
+        }
+    }
+
+    public var allowsLandscape: Bool { self != .square && self != .widescreen }
+
+    public func size(landscape: Bool) -> (width: Double, height: Double) {
+        let s = portraitSize
+        return landscape && allowsLandscape ? (s.height, s.width) : s
+    }
+}
+
+public enum PaperPattern: String, CaseIterable, Codable, Sendable {
+    case blank, lined, grid, dotted
+
+    public var displayName: String {
+        switch self {
+        case .blank: "Blanko"
+        case .lined: "Liniert"
+        case .grid: "Kariert"
+        case .dotted: "Sternenraster"
+        }
+    }
+
+    /// Abstand der Linien/Punkte in Millimetern (wie bei Collegeblöcken).
+    public var spacingMillimeters: Double {
+        switch self {
+        case .blank: 0
+        case .lined: 8
+        case .grid, .dotted: 5
+        }
+    }
+}
+
+public enum PaperColor: String, CaseIterable, Codable, Sendable {
+    case white, ivory, gray, midnight
+
+    public var displayName: String {
+        switch self {
+        case .white: "Weiß"
+        case .ivory: "Elfenbein"
+        case .gray: "Grau"
+        case .midnight: "Mitternacht"
+        }
+    }
+
+    public var rgba: UInt32 {
+        switch self {
+        case .white: 0xFDFDFBFF
+        case .ivory: 0xFAF4E4FF
+        case .gray: 0xEDEEF0FF
+        case .midnight: 0x1E2130FF
+        }
+    }
+
+    public var isDark: Bool { self == .midnight }
+}
+
+/// Papier einer Seite: Muster, Farbe, Format, Ausrichtung.
+///
+/// Gespeichert als Text in `pages.template` bzw. `notebooks.paper_template`,
+/// z. B. "lined:ivory:a4" oder "grid:white:a5:quer". So braucht die
+/// Datenbank keine neuen Spalten.
+public struct PaperSpec: Hashable, Codable, Sendable {
+    public var pattern: PaperPattern
+    public var color: PaperColor
+    public var format: PageFormat
+    public var landscape: Bool
+
+    public init(pattern: PaperPattern = .dotted, color: PaperColor = .white, format: PageFormat = .standard, landscape: Bool = false) {
+        self.pattern = pattern
+        self.color = color
+        self.format = format
+        self.landscape = landscape && format.allowsLandscape
+    }
+
+    public static let `default` = PaperSpec()
+
+    /// Vorlage für das Deckblatt (statt Papier wird das Cover gezeigt).
+    public static let coverTemplate = "cover"
+
+    public var encoded: String {
+        "\(pattern.rawValue):\(color.rawValue):\(format.rawValue)" + (landscape ? ":quer" : "")
+    }
+
+    /// Liest auch alte Werte ("stars", "lined" …) aus der Zeit vor den Formaten –
+    /// damals waren alle Seiten A4.
+    public init(encoded: String) {
+        let parts = encoded.split(separator: ":").map(String.init)
+        let legacy: [String: PaperPattern] = ["stars": .dotted, "lined": .lined, "grid": .grid, "blank": .blank]
+        let pattern = parts.first.flatMap { PaperPattern(rawValue: $0) ?? legacy[$0] } ?? .dotted
+        let color = parts.count > 1 ? PaperColor(rawValue: parts[1]) ?? .white : .white
+        let format = parts.count > 2 ? PageFormat(rawValue: parts[2]) ?? .standard : .a4
+        self.init(pattern: pattern, color: color, format: format, landscape: parts.contains("quer"))
+    }
+
+    public var pageSize: (width: Double, height: Double) {
+        format.size(landscape: landscape)
+    }
+
+    /// Ränder in Punkten: oben Kopfzeile, links der Heftrand.
+    public var margins: (top: Double, left: Double, bottom: Double, right: Double) {
+        let mm = PenSettings.pointsPerMillimeter
+        return (top: 18 * mm, left: 20 * mm, bottom: 12 * mm, right: 10 * mm)
+    }
+}
+=== END ===
+=== FILE: Packages/InkCore/Tests/InkCoreTests/PaperSpecTests.swift ===
+import Foundation
+import Testing
+@testable import InkCore
+
+@Suite("Papier & Formate")
+struct PaperSpecTests {
+
+    @Test("A4 hat die richtige Größe, quer ist gedreht")
+    func a4() {
+        let portrait = PageFormat.a4.size(landscape: false)
+        #expect(portrait.width == 595.28)
+        #expect(portrait.height == 841.89)
+        let landscape = PageFormat.a4.size(landscape: true)
+        #expect(landscape.width == 841.89)
+        let square = PageFormat.square.size(landscape: true)
+        #expect(square.width == square.height) // Quadrat dreht nicht
+    }
+
+    @Test("Speichern und Lesen ergibt dasselbe Papier", arguments: PaperPattern.allCases)
+    func roundTrip(_ pattern: PaperPattern) {
+        for color in PaperColor.allCases {
+            for format in PageFormat.allCases {
+                let spec = PaperSpec(pattern: pattern, color: color, format: format, landscape: true)
+                #expect(PaperSpec(encoded: spec.encoded) == spec)
+            }
+        }
+    }
+
+    @Test("Alte Vorlagen werden verstanden (damals immer A4)")
+    func legacy() {
+        let old = PaperSpec(encoded: "stars")
+        #expect(old.pattern == .dotted)
+        #expect(old.color == .white)
+        #expect(old.format == .a4)
+        #expect(PaperSpec(encoded: "unsinn").pattern == .dotted)
+    }
+
+    @Test("Breitbild kann nicht zusätzlich quer sein")
+    func widescreen() {
+        let spec = PaperSpec(format: .widescreen, landscape: true)
+        #expect(spec.landscape == false)
+        #expect(spec.pageSize.width == 816)
+    }
+}
+=== END ===
+=== FILE: Packages/InkApp/Sources/InkApp/Canvas/NotebookPager.swift ===
+import InkCore
+import SwiftUI
+import UIKit
+
+/// Blättern durch die Seiten eines Notizbuchs.
+///
+/// - Ein Finger wischt zur nächsten/vorigen Seite (auch zurück zum Deckblatt).
+/// - Zwei Finger zoomen und verschieben innerhalb der Seite.
+/// - Der Stift schreibt immer – er blättert nie aus Versehen.
+/// - Nur die aktuelle Seite und ihre Nachbarn sind geladen (spart Speicher).
+final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
+    struct PageInfo: Equatable {
+        let id: UUID
+        let size: CGSize
+        /// `nil` = Deckblatt
+        let paper: PaperSpec?
+        let cover: CoverStyle
+        let title: String
+    }
+
+    /// Eine Seite wurde geladen – Striche und Werkzeug setzen.
+    var provideCanvas: (@MainActor (InkCanvasView, UUID) -> Void)?
+    /// Eine Seite wird entladen – vorher speichern.
+    var releaseCanvas: (@MainActor (UUID) -> Void)?
+    var onPageChange: (@MainActor (Int, UUID) -> Void)?
+
+    private(set) var pages: [PageInfo] = []
+    private(set) var currentIndex = 0
+    private var loaded: [UUID: PageScrollView] = [:]
+    private var coverHosts: [UUID: UIViewController] = [:]
+    private var lastWidth: CGFloat = 0
+
+    var fingerDrawing = false {
+        didSet {
+            // Wer mit dem Finger schreibt, blättert mit zwei Fingern.
+            panGestureRecognizer.minimumNumberOfTouches = fingerDrawing ? 2 : 1
+            panGestureRecognizer.maximumNumberOfTouches = fingerDrawing ? 2 : 1
+            for page in loaded.values { page.canvas.allowsFingerDrawing = fingerDrawing }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        isPagingEnabled = true
+        alwaysBounceHorizontal = true
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        delaysContentTouches = false
+        backgroundColor = .clear
+        panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        panGestureRecognizer.maximumNumberOfTouches = 1 // zwei Finger gehören dem Zoom
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) wird nicht benutzt")
+    }
+
+    var loadedCanvases: [InkCanvasView] { loaded.values.map(\.canvas) }
+
+    func setPages(_ new: [PageInfo]) {
+        guard new != pages else { return }
+        let currentID = pages.indices.contains(currentIndex) ? pages[currentIndex].id : nil
+        // Seiten, die weg sind oder sich geändert haben (Format, Titel …), neu aufbauen
+        for id in Array(loaded.keys) {
+            let old = pages.first { $0.id == id }
+            let updated = new.first { $0.id == id }
+            if updated == nil || updated != old { unload(id) }
+        }
+        pages = new
+        if let currentID, let index = new.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = index
+        } else {
+            currentIndex = min(currentIndex, max(0, new.count - 1))
+        }
+        setNeedsLayout()
+        layoutIfNeeded()
+        contentOffset.x = CGFloat(currentIndex) * bounds.width
+        reportPage()
+    }
+
+    /// Zu einer Seite blättern. `false`, wenn es sie (noch) nicht gibt.
+    @discardableResult
+    func scroll(toPage id: UUID, animated: Bool) -> Bool {
+        guard let index = pages.firstIndex(where: { $0.id == id }) else { return false }
+        isScrollEnabled = true
+        setContentOffset(CGPoint(x: CGFloat(index) * bounds.width, y: 0), animated: animated)
+        if !animated { updateCurrentIndex() }
+        return true
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        guard width > 0 else { return }
+        contentSize = CGSize(width: width * CGFloat(pages.count), height: bounds.height)
+        if width != lastWidth {
+            lastWidth = width
+            contentOffset.x = CGFloat(currentIndex) * width
+        }
+        updateLoadedPages()
+        for (id, page) in loaded {
+            guard let index = pages.firstIndex(where: { $0.id == id }) else { continue }
+            let frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: bounds.height)
+            if page.frame != frame { page.frame = frame }
+        }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateCurrentIndex()
+    }
+
+    private func updateCurrentIndex() {
+        let width = bounds.width
+        guard width > 0, !pages.isEmpty else { return }
+        let index = max(0, min(pages.count - 1, Int((contentOffset.x / width).rounded())))
+        guard index != currentIndex else { return }
+        currentIndex = index
+        updateLoadedPages()
+        setNeedsLayout()
+        reportPage()
+    }
+
+    private func reportPage() {
+        guard pages.indices.contains(currentIndex) else { return }
+        let index = currentIndex, id = pages[currentIndex].id
+        // Nicht während SwiftUI gerade aktualisiert – einen Takt später melden.
+        DispatchQueue.main.async { [weak self] in self?.onPageChange?(index, id) }
+    }
+
+    private func updateLoadedPages() {
+        let window = pages.indices.filter { abs($0 - currentIndex) <= 1 }
+        let keep = Set(window.map { pages[$0].id })
+        for id in Array(loaded.keys) where !keep.contains(id) { unload(id) }
+        for index in window where loaded[pages[index].id] == nil {
+            load(pages[index])
+        }
+    }
+
+    private func load(_ info: PageInfo) {
+        var cover: UIView?
+        if info.paper == nil {
+            let host = UIHostingController(rootView: CoverPageView(style: info.cover, title: info.title))
+            host.view.backgroundColor = .clear
+            host.view.isUserInteractionEnabled = false
+            coverHosts[info.id] = host // festhalten, sonst verschwindet das Cover
+            cover = host.view
+        }
+        let page = PageScrollView(pageSize: info.size, cover: cover)
+        page.canvas.paper = info.paper
+        page.canvas.allowsFingerDrawing = fingerDrawing
+        page.onZoomChanged = { [weak self] zoomed in
+            // Gezoomt: nicht blättern, damit man in der Seite verschieben kann.
+            self?.isScrollEnabled = !zoomed
+        }
+        addSubview(page)
+        loaded[info.id] = page
+        provideCanvas?(page.canvas, info.id)
+    }
+
+    private func unload(_ id: UUID) {
+        guard let page = loaded.removeValue(forKey: id) else { return }
+        releaseCanvas?(id)
+        page.removeFromSuperview()
+        coverHosts[id] = nil
+        isScrollEnabled = true
+    }
+}
+
+/// Eine Seite: zoomt und verschiebt mit zwei Fingern.
+/// Kleiner als "ganze Seite sichtbar" geht nicht – die Seite federt zurück.
+final class PageScrollView: UIScrollView, UIScrollViewDelegate {
+    /// Trägt den Schatten (der Inhalt darin hat runde Ecken).
+    let pageView = UIView()
+    let canvas: InkCanvasView
+    var onZoomChanged: (@MainActor (Bool) -> Void)?
+
+    private var fitScale: CGFloat = 1
+    private var lastBoundsSize: CGSize = .zero
+    private let cornerRadius: CGFloat = 12
+
+    init(pageSize: CGSize, cover: UIView?) {
+        pageView.frame = CGRect(origin: .zero, size: pageSize)
+        canvas = InkCanvasView(frame: pageView.bounds)
+        super.init(frame: .zero)
+        delegate = self
+
+        pageView.layer.shadowColor = UIColor.black.cgColor
+        pageView.layer.shadowOpacity = 0.16
+        pageView.layer.shadowRadius = 16
+        pageView.layer.shadowOffset = CGSize(width: 0, height: 8)
+        pageView.layer.shadowPath = UIBezierPath(roundedRect: pageView.bounds, cornerRadius: cornerRadius).cgPath
+
+        if let cover {
+            cover.frame = pageView.bounds
+            cover.layer.cornerRadius = cornerRadius
+            cover.layer.cornerCurve = .continuous
+            cover.clipsToBounds = true
+            pageView.addSubview(cover)
+        }
+        canvas.layer.cornerRadius = cornerRadius
+        canvas.layer.cornerCurve = .continuous
+        canvas.clipsToBounds = true
+        pageView.addSubview(canvas)
+
+        addSubview(pageView)
+        contentSize = pageSize
+        delaysContentTouches = false
+        showsVerticalScrollIndicator = false
+        showsHorizontalScrollIndicator = false
+        bouncesZoom = true
+        backgroundColor = .clear
+        let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        panGestureRecognizer.allowedTouchTypes = fingers
+        pinchGestureRecognizer?.allowedTouchTypes = fingers
+        panGestureRecognizer.minimumNumberOfTouches = 2 // eine aufgelegte Hand verschiebt nichts
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) wird nicht benutzt")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.size != lastBoundsSize else { return }
+        lastBoundsSize = bounds.size
+        let page = pageView.bounds.size
+        // Ganze Seite sichtbar, oben Platz für die Leiste, unten für die Werkzeuge
+        fitScale = min((bounds.width - 40) / page.width, (bounds.height - 150) / page.height)
+        minimumZoomScale = fitScale
+        maximumZoomScale = max(fitScale * 5, 3)
+        if zoomScale < fitScale || zoomScale == 1 { zoomScale = fitScale }
+        canvas.updateResolution(zoom: zoomScale)
+        centerPage()
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        pageView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerPage()
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        canvas.updateResolution(zoom: scale)
+        onZoomChanged?(scale > fitScale * 1.05)
+    }
+
+    private func centerPage() {
+        let size = pageView.frame.size
+        let x = max(20, (bounds.width - size.width) / 2)
+        let y = max(70, (bounds.height - size.height) / 2 - 20)
+        contentInset = UIEdgeInsets(top: y, left: x, bottom: max(bounds.height - size.height - y, 110), right: x)
+    }
+}
+
+/// Das Deckblatt als ganze Seite: Cover-Motiv mit Namensschild.
+struct CoverPageView: View {
+    let style: CoverStyle
+    let title: String
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(style.background)
+                CoverArt(style: style)
+                // Buchrücken-Schatten links
+                LinearGradient(
+                    colors: [.black.opacity(0.28), .black.opacity(0.06), .white.opacity(0.1), .clear],
+                    startPoint: .leading, endPoint: .trailing)
+                    .frame(width: w * 0.07)
+                    .frame(maxHeight: .infinity)
+                // Glanz
+                LinearGradient(
+                    stops: [.init(color: .white.opacity(0.22), location: 0), .init(color: .white.opacity(0), location: 0.45)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                // Namensschild
+                VStack(spacing: w * 0.02) {
+                    Text(title.isEmpty ? "Ohne Titel" : title)
+                        .font(.system(size: w * 0.055, weight: .semibold, design: .serif))
+                        .foregroundStyle(Color(hex: 0x1E2130))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                    Rectangle()
+                        .fill(Color(hex: 0x1E2130).opacity(0.25))
+                        .frame(width: w * 0.3, height: 1)
+                    Text("ESRONOTE")
+                        .font(.system(size: w * 0.018, weight: .semibold))
+                        .tracking(w * 0.006)
+                        .foregroundStyle(Color(hex: 0x1E2130).opacity(0.45))
+                }
+                .padding(.vertical, w * 0.05)
+                .padding(.horizontal, w * 0.06)
+                .frame(width: w * 0.62)
+                .background(Color(hex: 0xFCFBF8).opacity(0.94), in: RoundedRectangle(cornerRadius: w * 0.02, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: w * 0.015, y: w * 0.006)
+                .position(x: w * 0.53, y: geo.size.height * 0.3)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+=== END ===
+=== FILE: Packages/InkApp/Sources/InkApp/Canvas/PageOverview.swift ===
+import InkCore
+import SwiftUI
+import UIKit
+
+/// Übersicht aller Seiten eines Notizbuchs: antippen springt hin,
+/// gedrückt halten löscht, "+" hängt eine Seite an.
+struct PageOverviewSheet: View {
+    let model: LibraryModel
+    let notebookID: UUID
+    let editor: InkEditorModel
+    let onSelect: (UUID) -> Void
+    let onAdd: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let notebook = model.notebook(notebookID)
+        let pages = model.pages(in: notebookID)
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 22)], spacing: 26) {
+                    ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
+                        Button {
+                            onSelect(page.id)
+                            dismiss()
+                        } label: {
+                            VStack(spacing: 8) {
+                                PageThumbnail(page: page, notebook: notebook, editor: editor)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .stroke(index == editor.currentPageIndex ? Esro.indigo : .clear, lineWidth: 3)
+                                            .padding(-5)
+                                    }
+                                Text(index == 0 ? "Deckblatt" : "\(index)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(PressableStyle())
+                        .contextMenu {
+                            if index > 0 {
+                                Button("Seite löschen", systemImage: "trash", role: .destructive) {
+                                    model.deletePage(page)
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        onAdd()
+                        dismiss()
+                    } label: {
+                        VStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 5]))
+                                .aspectRatio(pages.last.map { $0.width / $0.height } ?? 0.75, contentMode: .fit)
+                                .overlay(Image(systemName: "plus").font(.title))
+                            Text("Neue Seite").font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+                .padding(24)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Seiten")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct PageThumbnail: View {
+    let page: Page
+    let notebook: Notebook?
+    let editor: InkEditorModel
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if page.template == PaperSpec.coverTemplate {
+                CoverPageView(style: notebook.map(CoverStyle.of) ?? .nebula, title: notebook?.title ?? "")
+            } else if let image {
+                Image(uiImage: image).resizable()
+            } else {
+                Color(uiColor: .secondarySystemBackground)
+            }
+        }
+        .aspectRatio(page.width / page.height, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
+        .task(id: page.id) {
+            if page.template != PaperSpec.coverTemplate {
+                image = editor.thumbnail(for: page, width: 300)
+            }
+        }
+    }
+}
+=== END ===
+=== FILE: docs/ROADMAP.md ===
+# EsroNote – Roadmap
+
+Stand: 25.12.2026. Reihenfolge nach Wirkung: erst Datensicherheit und Fundament, dann Funktionen, die darauf aufbauen.
+
+| Phase | Inhalt | Status |
+|---|---|---|
+| **A · Schreibwerkzeuge** | Stifte, Radierer, Pipette, Stärke in mm, Stabilisierung · **Seiten 2.0** (mehrere Seiten, Deckblatt, Formate, Oxford-Papier, Papierfarben) · Text, Bilder,
+Lern-Timer · verschiebbare Leiste, Lasso, Formerkennung · Lineal, Haftnotizen, Laser | in Arbeit |
+| **B · Echte Notizbücher** | Register/Inhaltsverzeichnis, Lesezeichen, PDF-Export (druckfertig), **Seiten in die Cloud** (Storage) | |
+| **C · Live-Übertragung** ⭐ | iPad → iPhone/Mac live, „Folgen“-Modus, Präsenz („iPad schreibt gerade …“) | |
+| **D · Premium-Optik** | 3D-Notizbücher, 20+ Cover (eigenes Foto), Lieblingsplaneten, eigene Planeten, Haptik, Übergänge | zwischendurch |
+| **E · PDFs & Dokumente** | PDF-Bereich neben Notizbüchern, auf PDFs schreiben, Seite an Seite, Word → PDF (PDF → Word: externer Dienst, später) | |
+| **F · Lernwerkzeuge** | Lernkarten (Anki-artig, Lasso → Karte), Lernplaner, Habit-Tracker, Tagesaufgaben, Wissenskarte (Obsidian-artig), Erinnerungen | |
+| **G · Unendliches Whiteboard** | endlose Fläche, Übersichtskarte, gekachelte Darstellung | |
+| **H · Gemeinsam lernen** | Teilen, live zusammen schreiben, Cursor der anderen | |
+| **I · Integrationen** | Apple Kalender/Erinnerungen, Google Kalender, automatische Tagesplanung + Benachrichtigungen, Spotify (später) | |
+| **J · Plattformen & Veröffentlichung** | Mac-App (Catalyst), TestFlight, App Store | |
+
+## Entscheidungen, die noch anstehen
+- **Apple Developer Program (99 €/Jahr):** nötig für Push-Benachrichtigungen, TestFlight, Sign in with Apple und Apps ohne 7-Tage-Grenze. Spätestens vor Phase I.
+- **Mac:** Mac Catalyst braucht macOS (geliehener/gemieteter Mac oder CI). Phase J.
+- **PDF → Word:** nur mit externem Dienst sinnvoll (Kosten). Phase E.
+
+## Arbeitsweise
+Pro Sitzung ein abgeschlossener Schritt: Claude baut, F installiert (`xtool dev`) und testet auf dem iPad, Rückmeldung → nächster Schritt.
+=== END ===
+=== FILE: update.patch ===
+diff --git a/Packages/InkApp/Sources/InkApp/Canvas/InkCanvasView.swift b/Packages/InkApp/Sources/InkApp/Canvas/InkCanvasView.swift
+index 1b8a60e..e2fdf03 100644
+--- a/Packages/InkApp/Sources/InkApp/Canvas/InkCanvasView.swift
++++ b/Packages/InkApp/Sources/InkApp/Canvas/InkCanvasView.swift
+@@ -27,4 +27,10 @@ final class InkCanvasView: UIView {
+     var allowsFingerDrawing = false
+-    var template: PaperTemplate = .blank {
+-        didSet { if template != oldValue { setNeedsDisplay() } }
++    /// Papier der Seite. `nil` = Deckblatt: durchsichtig, das Cover liegt darunter.
++    var paper: PaperSpec? = .default {
++        didSet {
++            guard paper != oldValue else { return }
++            isOpaque = paper != nil
++            backgroundColor = paper == nil ? .clear : UIColor(InkColor(rgba: (paper ?? .default).color.rgba).swiftUIColor)
++            setNeedsDisplay()
++        }
+     }
+@@ -82,2 +88,5 @@ final class InkCanvasView: UIView {
+
++    /// Striche, die gerade auf der Seite sind (für Vorschaubilder).
++    var strokes: [Stroke] { document.strokes }
++
+     /// Schärfe an den Zoom anpassen (höchstens 3-fach, sonst wird der Speicher knapp).
+@@ -96,3 +105,7 @@ final class InkCanvasView: UIView {
+         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+-        PaperRenderer.draw(template, in: ctx, size: bounds.size, dirty: rect)
++        if let paper {
++            PaperRenderer.draw(paper, in: ctx, size: bounds.size, dirty: rect)
++        } else {
++            ctx.clear(rect)
++        }
+         let dirty = InkRect(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY)
+@@ -315,78 +328 @@ final class InkCanvasView: UIView {
+ }
+-
+-/// Scrollt und zoomt die Seite – mit Fingern. Der Stift zeichnet.
+-final class PageScrollView: UIScrollView, UIScrollViewDelegate {
+-    let canvas: InkCanvasView
+-    private var didFit = false
+-    private var lastBoundsSize: CGSize = .zero
+-
+-    init(pageSize: CGSize) {
+-        canvas = InkCanvasView(frame: CGRect(origin: .zero, size: pageSize))
+-        super.init(frame: .zero)
+-        delegate = self
+-        addSubview(canvas)
+-        contentSize = pageSize
+-        minimumZoomScale = 0.4
+-        maximumZoomScale = 3
+-        delaysContentTouches = false // Stift sofort an die Zeichenfläche
+-        showsVerticalScrollIndicator = false
+-        showsHorizontalScrollIndicator = false
+-        backgroundColor = .clear
+-        let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+-        panGestureRecognizer.allowedTouchTypes = fingers
+-        pinchGestureRecognizer?.allowedTouchTypes = fingers
+-        // Zwei Finger zum Scrollen: eine aufgelegte Hand verschiebt nichts.
+-        panGestureRecognizer.minimumNumberOfTouches = 2
+-
+-        canvas.layer.shadowColor = UIColor.black.cgColor
+-        canvas.layer.shadowOpacity = 0.12
+-        canvas.layer.shadowRadius = 18
+-        canvas.layer.shadowOffset = CGSize(width: 0, height: 10)
+-        canvas.layer.shadowPath = UIBezierPath(rect: CGRect(origin: .zero, size: pageSize)).cgPath
+-    }
+-
+-    @available(*, unavailable)
+-    required init?(coder: NSCoder) {
+-        fatalError("init(coder:) wird nicht benutzt")
+-    }
+-
+-    func setFingerDrawing(_ enabled: Bool) {
+-        canvas.allowsFingerDrawing = enabled
+-    }
+-
+-    override func layoutSubviews() {
+-        super.layoutSubviews()
+-        guard bounds.width > 0, bounds.size != lastBoundsSize else { return }
+-        lastBoundsSize = bounds.size
+-        if !didFit {
+-            didFit = true
+-            let fit = (bounds.width - 48) / canvas.bounds.width
+-            let scale = min(maximumZoomScale, max(minimumZoomScale, min(fit, 1.8)))
+-            zoomScale = scale
+-            canvas.updateResolution(zoom: scale)
+-            centerPage()
+-            contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+-        } else {
+-            centerPage()
+-        }
+-    }
+-
+-    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+-        canvas
+-    }
+-
+-    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+-        centerPage()
+-    }
+-
+-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+-        canvas.updateResolution(zoom: scale)
+-    }
+-
+-    private func centerPage() {
+-        let size = canvas.frame.size
+-        let x = max(24, (bounds.width - size.width) / 2)
+-        let y = max(24, (bounds.height - size.height) / 2)
+-        contentInset = UIEdgeInsets(top: y, left: x, bottom: max(y, 140), right: x)
+-    }
+-}
+diff --git a/Packages/InkApp/Sources/InkApp/Canvas/InkRenderer.swift b/Packages/InkApp/Sources/InkApp/Canvas/InkRenderer.swift
+index 837a778..683020a 100644
+--- a/Packages/InkApp/Sources/InkApp/Canvas/InkRenderer.swift
++++ b/Packages/InkApp/Sources/InkApp/Canvas/InkRenderer.swift
+@@ -50,46 +50,74 @@ extension InkColor {
+
+-/// Papier-Muster einer Seite (A4, in Punkten).
++/// Papier einer Seite – im Stil klassischer Collegeblöcke:
++/// Kopfzeile oben, roter Heftrand links, 8-mm-Lineatur bzw. 5-mm-Raster,
++/// Ränder in Millimetern (damit der Ausdruck wie ein echtes Blatt aussieht).
+ enum PaperRenderer {
+-    static let spacing: CGFloat = 24
++    static func draw(_ spec: PaperSpec, in ctx: CGContext, size: CGSize, dirty: CGRect) {
++        let mm = PenSettings.pointsPerMillimeter
++        let margins = spec.margins
++        let dark = spec.color.isDark
++        let paper = InkColor(rgba: spec.color.rgba)
+
+-    static func draw(_ template: PaperTemplate, in ctx: CGContext, size: CGSize, dirty: CGRect) {
+-        ctx.setFillColor(UIColor(Esro.paper).cgColor)
++        ctx.setFillColor(InkRenderer.cgColor(paper))
+         ctx.fill(dirty)
+-        switch template {
++
++        let line = dark
++            ? UIColor(white: 1, alpha: 0.14).cgColor
++            : UIColor(red: 0.47, green: 0.66, blue: 0.86, alpha: 0.55).cgColor
++        let margin = UIColor(red: 0.89, green: 0.45, blue: 0.52, alpha: dark ? 0.5 : 0.75).cgColor
++        let dot = dark ? UIColor(white: 1, alpha: 0.28).cgColor : UIColor(white: 0.15, alpha: 0.28).cgColor
++        let spacing = spec.pattern.spacingMillimeters * mm
++        let top = margins.top
++        let bottom = size.height - margins.bottom
++
++        func horizontal(_ y: CGFloat, width: CGFloat, color: CGColor, from x0: CGFloat = 0, to x1: CGFloat? = nil) {
++            guard y >= dirty.minY - 2, y <= dirty.maxY + 2 else { return }
++            ctx.setFillColor(color)
++            ctx.fill(CGRect(x: x0, y: y - width / 2, width: (x1 ?? size.width) - x0, height: width))
++        }
++        func vertical(_ x: CGFloat, width: CGFloat, color: CGColor, from y0: CGFloat, to y1: CGFloat) {
++            guard x >= dirty.minX - 2, x <= dirty.maxX + 2 else { return }
++            ctx.setFillColor(color)
++            ctx.fill(CGRect(x: x - width / 2, y: y0, width: width, height: y1 - y0))
++        }
++
++        switch spec.pattern {
+         case .blank:
+             return
++
+         case .lined:
+-            ctx.setFillColor(UIColor(Esro.indigo).withAlphaComponent(0.22).cgColor)
+-            var y = spacing * 3
+-            while y < size.height - spacing {
+-                if y >= dirty.minY - 1, y <= dirty.maxY + 1 {
+-                    ctx.fill(CGRect(x: 0, y: y, width: size.width, height: 0.6))
+-                }
++            horizontal(top, width: 0.9, color: line) // Kopfzeile
++            var y = top + spacing
++            while y <= bottom {
++                horizontal(y, width: 0.55, color: line)
+                 y += spacing
+             }
++            vertical(margins.left, width: 0.8, color: margin, from: 0, to: size.height)
++
+         case .grid:
+-            ctx.setFillColor(UIColor.black.withAlphaComponent(0.1).cgColor)
+-            var x = spacing
++            var y = top
++            while y <= bottom {
++                horizontal(y, width: 0.4, color: line)
++                y += spacing
++            }
++            // Am Heftrand ausgerichtet, nach links und rechts fortgesetzt
++            var x = margins.left
++            while x > 0 { x -= spacing }
++            x += spacing
+             while x < size.width {
+-                if x >= dirty.minX - 1, x <= dirty.maxX + 1 {
+-                    ctx.fill(CGRect(x: x, y: dirty.minY, width: 0.5, height: dirty.height))
+-                }
++                vertical(x, width: 0.4, color: line, from: top, to: y - spacing)
+                 x += spacing
+             }
+-            var y = spacing
+-            while y < size.height {
+-                if y >= dirty.minY - 1, y <= dirty.maxY + 1 {
+-                    ctx.fill(CGRect(x: dirty.minX, y: y, width: dirty.width, height: 0.5))
+-                }
+-                y += spacing
+-            }
+-        case .stars:
+-            ctx.setFillColor(UIColor.black.withAlphaComponent(0.25).cgColor)
+-            var y = spacing / 2
+-            while y < size.height {
++            vertical(margins.left, width: 0.8, color: margin, from: 0, to: size.height)
++
++        case .dotted:
++            let inset = 8 * mm
++            ctx.setFillColor(dot)
++            var y = top
++            while y <= bottom {
+                 if y >= dirty.minY - 2, y <= dirty.maxY + 2 {
+-                    var x = spacing / 2
+-                    while x < size.width {
++                    var x = inset
++                    while x <= size.width - inset {
+                         if x >= dirty.minX - 2, x <= dirty.maxX + 2 {
+-                            ctx.fillEllipse(in: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
++                            ctx.fillEllipse(in: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6))
+                         }
+diff --git a/Packages/InkApp/Sources/InkApp/Canvas/NotebookEditorView.swift b/Packages/InkApp/Sources/InkApp/Canvas/NotebookEditorView.swift
+index db25886..df2eed3 100644
+--- a/Packages/InkApp/Sources/InkApp/Canvas/NotebookEditorView.swift
++++ b/Packages/InkApp/Sources/InkApp/Canvas/NotebookEditorView.swift
+@@ -4,5 +4,6 @@ import UIKit
+
+-/// Zustand des Editors: Werkzeug, Farben, Einstellungen pro Stift, Speichern.
++/// Zustand des Editors: Werkzeug, Farben, Einstellungen pro Stift, Seiten.
+ /// Stift-Einstellungen und Farben merkt sich die App (UserDefaults).
+-/// Vorerst eine Seite pro Notizbuch, lokal gespeichert.
++/// Die Striche jeder Seite liegen als Datei auf dem Gerät
++/// (Cloud-Speicher folgt in Phase B).
+ @MainActor
+@@ -22,7 +23,9 @@ final class InkEditorModel {
+     private(set) var canRedo = false
++    /// 0 = Deckblatt
++    private(set) var currentPageIndex = 0
++    private(set) var currentPageID: UUID?
+
+-    @ObservationIgnored private weak var canvas: InkCanvasView?
+-    @ObservationIgnored private var fileURL: URL?
+-    @ObservationIgnored private var loaded = false
+-    @ObservationIgnored private var pendingStrokes: [Stroke]?
++    @ObservationIgnored private var notebookID: UUID?
++    @ObservationIgnored private var canvases: [UUID: InkCanvasView] = [:]
++    @ObservationIgnored private var pending: [UUID: [Stroke]] = [:]
+     @ObservationIgnored private var saveTask: Task<Void, Never>?
+@@ -111,24 +114,61 @@ final class InkEditorModel {
+
+-    // MARK: Verbindung zur Zeichenfläche
++    // MARK: Seiten
+
+-    func attach(_ canvas: InkCanvasView) {
+-        self.canvas = canvas
+-        loadIfReady()
++    func open(notebookID: UUID) {
++        self.notebookID = notebookID
+     }
+
+-    func open(notebookID: UUID) {
+-        fileURL = URL.applicationSupportDirectory
+-            .appending(path: "Ink")
+-            .appending(path: notebookID.lowercasedString)
+-            .appending(path: "page-1.esro")
+-        loadIfReady()
++    /// Der Pager hat eine Seite geladen.
++    func attach(_ canvas: InkCanvasView, pageID: UUID) {
++        canvases[pageID] = canvas
++        applyTools(to: canvas)
++        canvas.onChange = { [weak self] document in
++            self?.documentChanged(document, pageID: pageID)
++        }
++        canvas.onPickColor = { [weak self] color in
++            self?.pickedColor(color)
++        }
++        canvas.load(strokes(for: pageID))
++        if pageID == currentPageID { refreshHistory() }
++    }
++
++    /// Der Pager entlädt eine Seite (zu weit weggeblättert).
++    func release(pageID: UUID) {
++        saveNow()
++        canvases[pageID] = nil
++    }
++
++    func setCurrentPage(index: Int, id: UUID) {
++        currentPageIndex = index
++        currentPageID = id
++        refreshHistory()
++    }
++
++    func undo() { currentPageID.flatMap { canvases[$0] }?.undo() }
++    func redo() { currentPageID.flatMap { canvases[$0] }?.redo() }
++
++    func applyTools(to canvas: InkCanvasView) {
++        canvas.tool = tool
++        canvas.penColor = color
++        canvas.penSettings = settings
++        canvas.eraserRadius = eraserMillimeters * PenSettings.pointsPerMillimeter
++        canvas.allowsFingerDrawing = fingerDrawing
++    }
++
++    func applyToolsToAll() {
++        for canvas in canvases.values { applyTools(to: canvas) }
+     }
+
+-    func undo() { canvas?.undo() }
+-    func redo() { canvas?.redo() }
++    private func refreshHistory() {
++        let document = currentPageID.flatMap { canvases[$0]?.document }
++        canUndo = document?.canUndo ?? false
++        canRedo = document?.canRedo ?? false
++    }
+
+-    func documentChanged(_ document: InkDocument) {
+-        canUndo = document.canUndo
+-        canRedo = document.canRedo
+-        pendingStrokes = document.strokes
++    private func documentChanged(_ document: InkDocument, pageID: UUID) {
++        if pageID == currentPageID {
++            canUndo = document.canUndo
++            canRedo = document.canRedo
++        }
++        pending[pageID] = document.strokes
+         saveTask?.cancel()
+@@ -141,20 +181,43 @@ final class InkEditorModel {
+
+-    /// Sofort speichern (z. B. beim Verlassen des Notizbuchs).
++    /// Alles Ungespeicherte sofort schreiben (z. B. beim Verlassen des Notizbuchs).
+     func saveNow() {
+         saveTask?.cancel()
+-        guard let strokes = pendingStrokes, let fileURL else { return }
+-        pendingStrokes = nil
+-        do {
+-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+-            try InkCodec.encode(strokes).write(to: fileURL, options: .atomic)
+-        } catch {
+-            print("Seite speichern fehlgeschlagen: \(error)")
++        for (pageID, strokes) in pending {
++            guard let url = fileURL(for: pageID) else { continue }
++            do {
++                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
++                try InkCodec.encode(strokes).write(to: url, options: .atomic)
++            } catch {
++                print("Seite speichern fehlgeschlagen: \(error)")
++            }
+         }
++        pending = [:]
+     }
+
+-    private func loadIfReady() {
+-        guard !loaded, let canvas, let fileURL else { return }
+-        loaded = true
+-        if let data = try? Data(contentsOf: fileURL), let strokes = try? InkCodec.decode(data) {
+-            canvas.load(strokes)
++    /// Früher gab es nur eine Datei pro Notizbuch – sie wird zur ersten Seite.
++    func migrateLegacyPage(to pageID: UUID) {
++        guard let notebookID, let target = fileURL(for: pageID) else { return }
++        let legacy = Self.directory(for: notebookID).appending(path: "page-1.esro")
++        let files = FileManager.default
++        guard files.fileExists(atPath: legacy.path(percentEncoded: false)),
++              !files.fileExists(atPath: target.path(percentEncoded: false))
++        else { return }
++        try? files.moveItem(at: legacy, to: target)
++        canvases[pageID]?.load(strokes(for: pageID))
++    }
++
++    /// Vorschaubild einer Seite (Papier + Striche).
++    func thumbnail(for page: Page, width: CGFloat) -> UIImage {
++        let size = CGSize(width: page.width, height: page.height)
++        let scale = width / size.width
++        let spec = PaperSpec(encoded: page.template)
++        let strokes = canvases[page.id]?.strokes ?? strokes(for: page.id)
++        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: size.height * scale))
++        return renderer.image { context in
++            let cg = context.cgContext
++            cg.scaleBy(x: scale, y: scale)
++            PaperRenderer.draw(spec, in: cg, size: size, dirty: CGRect(origin: .zero, size: size))
++            for stroke in strokes {
++                InkRenderer.fill(InkRenderer.path(for: stroke), stroke: stroke, in: cg)
++            }
+         }
+@@ -162,2 +225,21 @@ final class InkEditorModel {
+
++    private func strokes(for pageID: UUID) -> [Stroke] {
++        if let unsaved = pending[pageID] { return unsaved }
++        guard let url = fileURL(for: pageID),
++              let data = try? Data(contentsOf: url),
++              let strokes = try? InkCodec.decode(data)
++        else { return [] }
++        return strokes
++    }
++
++    private func fileURL(for pageID: UUID) -> URL? {
++        notebookID.map { Self.directory(for: $0).appending(path: "\(pageID.lowercasedString).esro") }
++    }
++
++    static func directory(for notebookID: UUID) -> URL {
++        URL.applicationSupportDirectory
++            .appending(path: "Ink")
++            .appending(path: notebookID.lowercasedString)
++    }
++
+     // MARK: Einstellungen merken
+@@ -222,3 +304,3 @@ extension InkColor {
+
+-/// Ein Notizbuch zum Schreiben.
++/// Ein Notizbuch zum Schreiben: Seiten wischen, Deckblatt vorne.
+ struct NotebookEditorView: View {
+@@ -228,2 +310,4 @@ struct NotebookEditorView: View {
+     @State private var editor = InkEditorModel()
++    @State private var jumpTo: UUID?
++    @State private var showPages = false
+
+@@ -231,6 +315,15 @@ struct NotebookEditorView: View {
+         let notebook = model.notebook(notebookID)
++        let pages = model.pages(in: notebookID)
++        let cover = notebook.map(CoverStyle.of) ?? .nebula
++        let title = notebook?.title ?? ""
++        let infos = pages.map { page in
++            NotebookPagerView.PageInfo(
++                id: page.id,
++                size: CGSize(width: page.width, height: page.height),
++                paper: page.template == PaperSpec.coverTemplate ? nil : PaperSpec(encoded: page.template),
++                cover: cover,
++                title: title)
++        }
+         ZStack(alignment: .bottom) {
+-            InkCanvasRepresentable(
+-                editor: editor,
+-                template: notebook.map(PaperTemplate.of) ?? .blank)
++            NotebookPagerRepresentable(editor: editor, pages: infos, jumpTo: $jumpTo)
+                 .ignoresSafeArea(edges: .bottom)
+@@ -250,4 +343,20 @@ struct NotebookEditorView: View {
+         }
++        .overlay(alignment: .top) {
++            Button { showPages = true } label: {
++                HStack(spacing: 6) {
++                    Image(systemName: "square.grid.2x2")
++                    Text(pageLabel(count: pages.count))
++                        .monospacedDigit()
++                }
++                .font(.footnote.weight(.semibold))
++                .padding(.horizontal, 14)
++                .padding(.vertical, 8)
++                .esroGlass(in: Capsule())
++            }
++            .buttonStyle(.plain)
++            .padding(.top, 10)
++            .accessibilityLabel("Seitenübersicht")
++        }
+         .background(LibraryBackground())
+-        .navigationTitle(notebook?.title ?? "")
++        .navigationTitle(title)
+         .navigationBarTitleDisplayMode(.inline)
+@@ -259,36 +368,69 @@ struct NotebookEditorView: View {
+                     .disabled(!editor.canRedo)
++                Menu {
++                    Button("Neue Seite danach", systemImage: "doc.badge.plus") { addPage(after: editor.currentPageID) }
++                    Button("Neue Seite am Ende", systemImage: "plus.rectangle.on.rectangle") { addPage(after: nil) }
++                    Button("Seitenübersicht", systemImage: "square.grid.2x2") { showPages = true }
++                    Divider()
++                    Button("Diese Seite löschen", systemImage: "trash", role: .destructive) { deleteCurrent(in: pages) }
++                        .disabled(editor.currentPageIndex == 0)
++                } label: {
++                    Label("Seiten", systemImage: "doc.on.doc")
++                }
+             }
+         }
++        .sheet(isPresented: $showPages) {
++            PageOverviewSheet(
++                model: model,
++                notebookID: notebookID,
++                editor: editor,
++                onSelect: { jumpTo = $0 },
++                onAdd: { addPage(after: nil) })
++        }
+         .task {
+             editor.open(notebookID: notebookID)
++            model.ensurePages(for: notebookID)
+             if let notebook { model.markOpened(notebook) }
+         }
++        .onChange(of: pages.map(\.id), initial: true) { _, ids in
++            if ids.count > 1 { editor.migrateLegacyPage(to: ids[1]) }
++        }
+         .onDisappear { editor.saveNow() }
+     }
+-}
+
+-struct InkCanvasRepresentable: UIViewRepresentable {
+-    let editor: InkEditorModel
+-    let template: PaperTemplate
++    private func pageLabel(count: Int) -> String {
++        editor.currentPageIndex == 0 ? "Deckblatt" : "Seite \(editor.currentPageIndex) von \(max(1, count - 1))"
++    }
+
+-    func makeUIView(context: Context) -> PageScrollView {
+-        let view = PageScrollView(pageSize: CGSize(width: Page.a4.width, height: Page.a4.height))
+-        view.canvas.template = template
+-        view.canvas.onChange = { [weak editor] document in
+-            editor?.documentChanged(document)
+-        }
+-        view.canvas.onPickColor = { [weak editor] color in
+-            editor?.pickedColor(color)
+-        }
+-        editor.attach(view.canvas)
+-        return view
++    private func addPage(after pageID: UUID?) {
++        jumpTo = model.addPage(to: notebookID, after: pageID)
++    }
++
++    private func deleteCurrent(in pages: [Page]) {
++        guard let id = editor.currentPageID, let page = pages.first(where: { $0.id == id }) else { return }
++        model.deletePage(page)
+     }
++}
+
+-    func updateUIView(_ view: PageScrollView, context: Context) {
+-        view.canvas.tool = editor.tool
+-        view.canvas.penColor = editor.color
+-        view.canvas.penSettings = editor.settings
+-        view.canvas.eraserRadius = editor.eraserMillimeters * PenSettings.pointsPerMillimeter
+-        view.canvas.template = template
+-        view.setFingerDrawing(editor.fingerDrawing)
++struct NotebookPagerRepresentable: UIViewRepresentable {
++    let editor: InkEditorModel
++    let pages: [NotebookPagerView.PageInfo]
++    @Binding var jumpTo: UUID?
++
++    func makeUIView(context: Context) -> NotebookPagerView {
++        let pager = NotebookPagerView(frame: .zero)
++        pager.provideCanvas = { [weak editor] canvas, id in editor?.attach(canvas, pageID: id) }
++        pager.releaseCanvas = { [weak editor] id in editor?.release(pageID: id) }
++        pager.onPageChange = { [weak editor] index, id in editor?.setCurrentPage(index: index, id: id) }
++        return pager
++    }
++
++    func updateUIView(_ pager: NotebookPagerView, context: Context) {
++        // Diese Werte lesen, damit SwiftUI bei Änderungen neu aktualisiert.
++        _ = (editor.tool, editor.color, editor.settings, editor.eraserMillimeters)
++        pager.fingerDrawing = editor.fingerDrawing
++        pager.setPages(pages)
++        editor.applyToolsToAll()
++        if let target = jumpTo, pager.scroll(toPage: target, animated: true) {
++            DispatchQueue.main.async { jumpTo = nil }
++        }
+     }
+diff --git a/Packages/InkApp/Sources/InkApp/Design/DesignSystem.swift b/Packages/InkApp/Sources/InkApp/Design/DesignSystem.swift
+index 26c46cb..49846ef 100644
+--- a/Packages/InkApp/Sources/InkApp/Design/DesignSystem.swift
++++ b/Packages/InkApp/Sources/InkApp/Design/DesignSystem.swift
+@@ -169,3 +169,3 @@ struct NotebookCoverView: View {
+
+-private struct CoverArt: View {
++struct CoverArt: View {
+     let style: CoverStyle
+@@ -218,66 +218,17 @@ private struct CoverArt: View {
+
+-enum PaperTemplate: String, CaseIterable, Identifiable, Sendable {
+-    case blank, lined, grid, stars
+-
+-    var id: String { rawValue }
+-
+-    var name: String {
+-        switch self {
+-        case .blank: "Blanko"
+-        case .lined: "Liniert"
+-        case .grid: "Kariert"
+-        case .stars: "Sternenraster"
+-        }
+-    }
+-
+-    static func of(_ notebook: Notebook) -> PaperTemplate {
+-        PaperTemplate(rawValue: notebook.paperTemplate) ?? .blank
+-    }
+-}
+-
++/// Vorschau eines Papiers – gezeichnet wie die echte Seite, nur verkleinert.
+ struct PaperView: View {
+-    let template: PaperTemplate
+-    var spacing: CGFloat = 10
++    let spec: PaperSpec
+
+     var body: some View {
+-        Canvas { ctx, size in
+-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Esro.paper))
+-            switch template {
+-            case .blank:
+-                break
+-            case .lined:
+-                var path = Path()
+-                var y = spacing * 1.5
+-                while y < size.height {
+-                    path.addRect(CGRect(x: 0, y: y, width: size.width, height: 0.7))
+-                    y += spacing
+-                }
+-                ctx.fill(path, with: .color(Esro.indigo.opacity(0.28)))
+-            case .grid:
+-                var path = Path()
+-                var x = spacing
+-                while x < size.width {
+-                    path.addRect(CGRect(x: x, y: 0, width: 0.5, height: size.height))
+-                    x += spacing
+-                }
+-                var y = spacing
+-                while y < size.height {
+-                    path.addRect(CGRect(x: 0, y: y, width: size.width, height: 0.5))
+-                    y += spacing
+-                }
+-                ctx.fill(path, with: .color(.black.opacity(0.12)))
+-            case .stars:
+-                var path = Path()
+-                var y = spacing / 2
+-                while y < size.height {
+-                    var x = spacing / 2
+-                    while x < size.width {
+-                        path.addEllipse(in: CGRect(x: x - 0.7, y: y - 0.7, width: 1.4, height: 1.4))
+-                        x += spacing
+-                    }
+-                    y += spacing
+-                }
+-                ctx.fill(path, with: .color(.black.opacity(0.3)))
++        Canvas { context, size in
++            let page = spec.pageSize
++            let scale = min(size.width / page.width, size.height / page.height)
++            context.withCGContext { cg in
++                cg.scaleBy(x: scale, y: scale)
++                let pageSize = CGSize(width: page.width, height: page.height)
++                PaperRenderer.draw(spec, in: cg, size: pageSize, dirty: CGRect(origin: .zero, size: pageSize))
+             }
+         }
++        .aspectRatio(spec.pageSize.width / spec.pageSize.height, contentMode: .fit)
+     }
+diff --git a/Packages/InkApp/Sources/InkApp/Library/LibraryGrid.swift b/Packages/InkApp/Sources/InkApp/Library/LibraryGrid.swift
+index 2804b43..f906645 100644
+--- a/Packages/InkApp/Sources/InkApp/Library/LibraryGrid.swift
++++ b/Packages/InkApp/Sources/InkApp/Library/LibraryGrid.swift
+@@ -265,33 +265 @@ struct BookCell: View {
+ }
+-
+-/// Platzhalter, bis der eigene Zeichen-Editor fertig ist.
+-struct NotebookPlaceholderView: View {
+-    let model: LibraryModel
+-    let notebookID: UUID
+-
+-    var body: some View {
+-        let notebook = model.notebook(notebookID)
+-        VStack(spacing: 24) {
+-            if let notebook {
+-                PaperView(template: PaperTemplate.of(notebook), spacing: 22)
+-                    .frame(width: 420, height: 594)
+-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+-                    .shadow(color: Color(hex: 0x14183C, opacity: 0.14), radius: 24, y: 14)
+-                    .overlay {
+-                        VStack(spacing: 10) {
+-                            Image(systemName: "pencil.and.scribble").font(.largeTitle)
+-                            Text("Der Zeichen-Editor kommt im nächsten Schritt.")
+-                        }
+-                        .foregroundStyle(.secondary)
+-                    }
+-            }
+-        }
+-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+-        .background(LibraryBackground())
+-        .navigationTitle(notebook?.title ?? "")
+-        .navigationBarTitleDisplayMode(.inline)
+-        .task {
+-            if let notebook { model.markOpened(notebook) }
+-        }
+-    }
+-}
+diff --git a/Packages/InkApp/Sources/InkApp/Library/LibraryModel.swift b/Packages/InkApp/Sources/InkApp/Library/LibraryModel.swift
+index 07bc713..a82c2df 100644
+--- a/Packages/InkApp/Sources/InkApp/Library/LibraryModel.swift
++++ b/Packages/InkApp/Sources/InkApp/Library/LibraryModel.swift
+@@ -29,2 +29,4 @@ final class LibraryModel {
+     private(set) var deletedNotebooks: [Notebook] = []
++    /// Seiten aller Notizbücher (ohne gelöschte), nach Reihenfolge sortiert.
++    private(set) var pages: [Page] = []
+     private(set) var syncState: SyncState = .idle(nil)
+@@ -38,2 +40,6 @@ final class LibraryModel {
+     private let notebookEngine: SyncEngine<Notebook>
++    private let pageStore: FileSyncStore<Page>
++    private let pageEngine: SyncEngine<Page>
++    @ObservationIgnored private var pagesLoaded = false
++    @ObservationIgnored private var waitingForPages: Set<UUID> = []
+     private var scheduler: SyncScheduler?
+@@ -51,2 +57,4 @@ final class LibraryModel {
+         notebookEngine = SyncEngine(store: notebookStore, remote: SupabaseRemoteTable<Notebook>(backend: backend))
++        pageStore = FileSyncStore<Page>(fileURL: directory.appending(path: "pages.json"))
++        pageEngine = SyncEngine(store: pageStore, remote: SupabaseRemoteTable<Page>(backend: backend))
+         scheduler = SyncScheduler { [weak self] in
+@@ -69,2 +77,7 @@ final class LibraryModel {
+         })
++        observers.append(Task { [weak self, pageStore] in
++            for await entries in pageStore.observe() {
++                self?.apply(pages: entries.map(\.record))
++            }
++        })
+         await scheduler?.syncNow()
+@@ -134,3 +147,3 @@ final class LibraryModel {
+
+-    func createNotebook(title: String, cover: CoverStyle, paper: PaperTemplate, folderID: UUID?) {
++    func createNotebook(title: String, cover: CoverStyle, paper: PaperSpec, folderID: UUID?) {
+         let notebook = Notebook(
+@@ -140,3 +153,3 @@ final class LibraryModel {
+             coverStyle: cover.rawValue,
+-            paperTemplate: paper.rawValue,
++            paperTemplate: paper.encoded,
+             sortIndex: SortIndex.between(notebooks.map(\.sortIndex).max(), nil)
+@@ -144,2 +157,65 @@ final class LibraryModel {
+         save(notebook, in: notebookStore)
++        createStarterPages(for: notebook.id, paper: paper)
++    }
++
++    // MARK: Seiten
++
++    /// Seiten eines Notizbuchs; die erste ist das Deckblatt.
++    func pages(in notebookID: UUID) -> [Page] {
++        pages.filter { $0.notebookID == notebookID }
++    }
++
++    func paper(for notebookID: UUID) -> PaperSpec {
++        notebook(notebookID).map { PaperSpec(encoded: $0.paperTemplate) } ?? .default
++    }
++
++    /// Ältere Notizbücher haben noch keine Seiten – Deckblatt und erste Seite anlegen.
++    func ensurePages(for notebookID: UUID) {
++        guard pagesLoaded else {
++            waitingForPages.insert(notebookID) // erst wenn die Seiten geladen sind
++            return
++        }
++        guard pages(in: notebookID).isEmpty else { return }
++        createStarterPages(for: notebookID, paper: paper(for: notebookID))
++    }
++
++    /// Neue Seite hinter `pageID` (oder am Ende). Gibt die ID der neuen Seite zurück.
++    @discardableResult
++    func addPage(to notebookID: UUID, after pageID: UUID?) -> UUID {
++        let list = pages(in: notebookID)
++        let spec = paper(for: notebookID)
++        let sortIndex: Double
++        if let pageID, let index = list.firstIndex(where: { $0.id == pageID }) {
++            sortIndex = SortIndex.between(list[index].sortIndex, index + 1 < list.count ? list[index + 1].sortIndex : nil)
++        } else {
++            sortIndex = SortIndex.between(list.last?.sortIndex, nil)
++        }
++        let page = makePage(notebookID: notebookID, template: spec.encoded, spec: spec, sortIndex: sortIndex)
++        pages.append(page) // sofort sichtbar, der Speicher meldet sich gleich danach
++        pages.sort { $0.sortIndex < $1.sortIndex }
++        save(page, in: pageStore)
++        return page.id
++    }
++
++    func deletePage(_ page: Page) {
++        guard page.template != PaperSpec.coverTemplate else { return } // Deckblatt bleibt
++        var deleted = page
++        deleted.softDelete()
++        pages.removeAll { $0.id == page.id }
++        save(deleted, in: pageStore)
++    }
++
++    private func createStarterPages(for notebookID: UUID, paper: PaperSpec) {
++        let cover = makePage(notebookID: notebookID, template: PaperSpec.coverTemplate, spec: paper, sortIndex: 0)
++        let first = makePage(notebookID: notebookID, template: paper.encoded, spec: paper, sortIndex: SortIndex.step)
++        pages.append(contentsOf: [cover, first])
++        pages.sort { $0.sortIndex < $1.sortIndex }
++        save(cover, in: pageStore)
++        save(first, in: pageStore)
++    }
++
++    private func makePage(notebookID: UUID, template: String, spec: PaperSpec, sortIndex: Double) -> Page {
++        let size = spec.pageSize
++        return Page(ownerID: userID, notebookID: notebookID, sortIndex: sortIndex,
++                    template: template, width: size.width, height: size.height)
+     }
+@@ -208,6 +284,8 @@ final class LibraryModel {
+         do {
+-            // Ordner zuerst: Notizbücher verweisen auf sie.
++            // Reihenfolge wichtig: Ordner ← Notizbücher ← Seiten.
+             let folderReport = try await folderEngine.sync()
+             let notebookReport = try await notebookEngine.sync()
++            let pageReport = try await pageEngine.sync() // Seiten verweisen auf Notizbücher
+             let failures = Array(folderReport.failures.values) + Array(notebookReport.failures.values)
++                + Array(pageReport.failures.values)
+             lastSyncError = failures.first
+@@ -232,2 +310,12 @@ final class LibraryModel {
+
++    private func apply(pages all: [Page]) {
++        pages = all.filter { !$0.isDeleted }.sorted { $0.sortIndex < $1.sortIndex }
++        if !pagesLoaded {
++            pagesLoaded = true
++            let waiting = waitingForPages
++            waitingForPages = []
++            for notebookID in waiting { ensurePages(for: notebookID) }
++        }
++    }
++
+     private static func cleaned(_ text: String, fallback: String) -> String {
+diff --git a/Packages/InkApp/Sources/InkApp/Library/LibrarySheets.swift b/Packages/InkApp/Sources/InkApp/Library/LibrarySheets.swift
+index 9b31443..ef9cb41 100644
+--- a/Packages/InkApp/Sources/InkApp/Library/LibrarySheets.swift
++++ b/Packages/InkApp/Sources/InkApp/Library/LibrarySheets.swift
+@@ -99,3 +99,3 @@ struct NewNotebookSheet: View {
+     @State private var cover: CoverStyle = .nebula
+-    @State private var paper: PaperTemplate = .stars
++    @State private var paper = PaperSpec.default
+     @State private var folderID: UUID?
+@@ -156,9 +156,9 @@ struct NewNotebookSheet: View {
+                     HStack(spacing: 14) {
+-                        ForEach(PaperTemplate.allCases) { option in
++                        ForEach(PaperPattern.allCases, id: \.self) { option in
++                            let selected = option == paper.pattern
+                             Button {
+-                                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { paper = option }
++                                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { paper.pattern = option }
+                             } label: {
+                                 VStack(spacing: 8) {
+-                                    PaperView(template: option)
+-                                        .aspectRatio(3.0 / 4.0, contentMode: .fit)
++                                    PaperView(spec: PaperSpec(pattern: option, color: paper.color, format: .standard))
+                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+@@ -166,7 +166,7 @@ struct NewNotebookSheet: View {
+                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
+-                                                .stroke(option == paper ? Esro.indigo : Color.secondary.opacity(0.25), lineWidth: option == paper ? 3 : 1)
++                                                .stroke(selected ? Esro.indigo : Color.secondary.opacity(0.25), lineWidth: selected ? 3 : 1)
+                                         }
+-                                    Text(option.name)
++                                    Text(option.displayName)
+                                         .font(.caption)
+-                                        .foregroundStyle(option == paper ? .primary : .secondary)
++                                        .foregroundStyle(selected ? .primary : .secondary)
+                                 }
+@@ -176,2 +176,45 @@ struct NewNotebookSheet: View {
+                     }
++
++                    SectionTitle(text: "PAPIERFARBE")
++                    HStack(spacing: 12) {
++                        ForEach(PaperColor.allCases, id: \.self) { option in
++                            let selected = option == paper.color
++                            Button {
++                                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { paper.color = option }
++                            } label: {
++                                HStack(spacing: 8) {
++                                    Circle()
++                                        .fill(InkColor(rgba: option.rgba).swiftUIColor)
++                                        .frame(width: 22, height: 22)
++                                        .overlay(Circle().stroke(Color.black.opacity(0.15), lineWidth: 1))
++                                    Text(option.displayName).font(.subheadline)
++                                }
++                                .padding(.horizontal, 12)
++                                .padding(.vertical, 8)
++                                .background(selected ? Esro.indigo.opacity(0.15) : Color.secondary.opacity(0.1), in: Capsule())
++                                .foregroundStyle(selected ? Esro.indigo : .primary)
++                            }
++                            .buttonStyle(PressableStyle())
++                        }
++                    }
++
++                    SectionTitle(text: "FORMAT")
++                    HStack(spacing: 12) {
++                        Picker("Format", selection: $paper.format) {
++                            ForEach(PageFormat.allCases, id: \.self) { format in
++                                Text(format.displayName).tag(format)
++                            }
++                        }
++                        .pickerStyle(.menu)
++                        Picker("Ausrichtung", selection: $paper.landscape) {
++                            Text("Hochformat").tag(false)
++                            Text("Querformat").tag(true)
++                        }
++                        .pickerStyle(.segmented)
++                        .frame(width: 240)
++                        .disabled(!paper.format.allowsLandscape)
++                    }
++                    Text(formatHint)
++                        .font(.caption)
++                        .foregroundStyle(.secondary)
+                 }
+@@ -196,2 +239,12 @@ struct NewNotebookSheet: View {
+
++extension NewNotebookSheet {
++    /// z. B. "A4 · 210 × 297 mm – druckt 1:1 auf A4-Papier"
++    fileprivate var formatHint: String {
++        let size = paper.pageSize
++        let mm = PenSettings.pointsPerMillimeter
++        let w = Int((size.width / mm).rounded()), h = Int((size.height / mm).rounded())
++        return "\(paper.format.displayName) · \(w) × \(h) mm – lässt sich 1:1 drucken"
++    }
++}
++
+ /// Konto, Sync-Status und Entwickler-Tests.
+=== END ===

@@ -59,10 +59,11 @@ struct LibraryShell: View {
     @State private var selection: LibrarySelection? = .all
     @State private var path = NavigationPath()
     @State private var sheet: LibrarySheet?
+    @State private var columns: NavigationSplitViewVisibility = .automatic
     @Namespace private var zoom
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             LibrarySidebar(
                 model: model,
                 selection: $selection,
@@ -79,7 +80,7 @@ struct LibraryShell: View {
                     onNew: { sheet = $0 }
                 )
                 .navigationDestination(for: NotebookRoute.self) { route in
-                    NotebookPlaceholderView(model: model, notebookID: route.id)
+                    NotebookEditorView(model: model, notebookID: route.id)
                         .zoomDestination(id: route.id, in: zoom)
                 }
             }
@@ -97,6 +98,12 @@ struct LibraryShell: View {
         }
         .onChange(of: selection) { _, _ in
             path = NavigationPath()
+        }
+        .onChange(of: path.isEmpty) { _, isEmpty in
+            // Beim Schreiben die Seitenleiste ausblenden – volle Fläche für die Seite.
+            withAnimation(.easeInOut(duration: 0.3)) {
+                columns = isEmpty ? .automatic : .detailOnly
+            }
         }
     }
 }
