@@ -55,6 +55,14 @@ final class InkCanvasView: UIView {
     var onElementChange: (@MainActor (PageElement?) -> Void)?
     /// Aussehen neuer Textblasen.
     var newTextStyle = PageElement()
+    /// Das Lineal dieser Seite (`nil` = ausgeblendet).
+    var ruler: Ruler? {
+        didSet {
+            guard ruler != oldValue else { return }
+            updateRulerView()
+        }
+    }
+    var onRulerChange: (@MainActor (Ruler) -> Void)?
 
     private(set) var document = InkDocument()
     private var pathCache: [UUID: CGPath] = [:]
@@ -95,6 +103,13 @@ final class InkCanvasView: UIView {
     private var isNewElement = false
     /// Änderungen über die Leiste ergeben pro Auswahl EINEN Rückgängig-Schritt.
     private var styleUndoArmed = false
+    /// Der Finger zieht gerade ein Element, das er direkt angefasst hat.
+    private var isDraggingElement = false
+
+    // Lineal
+    private var rulerView: PageRulerView?
+    /// Der Strich läuft an dieser Kante entlang (siehe `Ruler.snapEdge`).
+    private var rulerEdge: Double?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -158,6 +173,7 @@ final class InkCanvasView: UIView {
         }
         elementOverlay?.contentScaleFactor = scale
         elementOverlay?.zoom = zoomHint
+        rulerView?.contentScaleFactor = scale
         updateSelectionLayer()
         setNeedsDisplay()
     }
@@ -259,6 +275,15 @@ final class InkCanvasView: UIView {
         document.mutateElements { list in
             if let index = list.firstIndex(where: { $0.id == element.id }) { list[index] = element }
         }
+    }
+
+    private func topElement(at point: InkPoint) -> PageElement? {
+        document.elements.last { ElementStyle.contains($0, point: point) }
+    }
+
+    /// Liegt hier ein Element, das der Finger gerade verschieben dürfte?
+    func hasElementForFinger(at point: CGPoint) -> Bool {
+        tool == .elements && topElement(at: InkPoint(point.x, point.y)) != nil
     }
 
     /// Neuer Sticker in der Mitte der Seite, gleich ausgewählt.
@@ -367,15 +392,36 @@ final class InkCanvasView: UIView {
         onChange?(document)
     }
 
-    /// Getippt mit dem Text-Werkzeug: auswählen, Auswahl beenden oder neuer Text.
+    /// Getippt mit dem Text-Werkzeug neben ein Element: Auswahl beenden oder neuer Text.
     private func tappedWithElementTool(at point: InkPoint) {
-        if let hit = document.elements.last(where: { ElementStyle.contains($0, point: point) }) {
-            selectElement(hit.id)
-        } else if selectedElementID != nil {
+        if selectedElementID != nil {
             deselectElement()
         } else {
             addText(at: point)
         }
+    }
+
+    // MARK: Lineal
+
+    private func updateRulerView() {
+        guard let ruler else {
+            rulerView?.removeFromSuperview()
+            rulerView = nil
+            return
+        }
+        if let rulerView {
+            rulerView.update(ruler)
+            return
+        }
+        let view = PageRulerView(ruler: ruler)
+        view.contentScaleFactor = contentScaleFactor
+        view.onChange = { [weak self] changed in
+            guard let self else { return }
+            self.ruler = changed
+            self.onRulerChange?(changed)
+        }
+        addSubview(view)
+        rulerView = view
     }
 
     // MARK: Zeichnen
@@ -425,6 +471,7 @@ final class InkCanvasView: UIView {
         switch tool {
         case .pen:
             snappedToShape = false
+            rulerEdge = ruler?.snapEdge(for: location(of: touch))
             samples = [sample(from: touch)]
             holdAnchor = samples.first?.location
             restartHoldTimer()
@@ -437,7 +484,14 @@ final class InkCanvasView: UIView {
             lastEraserPoint = point
             erase(along: [point])
             showEraser(at: point)
-        case .pipette, .elements:
+        case .elements:
+            // Direkt anfassen und ziehen, ohne vorher auszuwählen.
+            if let hit = topElement(at: location(of: touch)) {
+                selectElement(hit.id)
+                isDraggingElement = true
+                elementOverlay?.startDrag(touch, edits: false)
+            }
+        case .pipette:
             break
         }
     }
@@ -462,7 +516,9 @@ final class InkCanvasView: UIView {
             erase(along: [lastEraserPoint ?? last] + points)
             lastEraserPoint = last
             showEraser(at: last)
-        case .pipette, .elements:
+        case .elements:
+            if isDraggingElement { elementOverlay?.continueDrag(touch) }
+        case .pipette:
             break
         }
     }
@@ -475,6 +531,7 @@ final class InkCanvasView: UIView {
                 samples += final.map { sample(from: $0) }
             }
             commitStroke()
+            rulerEdge = nil
         case .lasso:
             endLasso()
         case .eraser:
@@ -482,7 +539,12 @@ final class InkCanvasView: UIView {
         case .pipette:
             pickColor(at: location(of: touch))
         case .elements:
-            tappedWithElementTool(at: location(of: touch))
+            if isDraggingElement {
+                isDraggingElement = false
+                elementOverlay?.endDrag(touch, cancelled: false)
+            } else {
+                tappedWithElementTool(at: location(of: touch))
+            }
         }
         holdTimer?.invalidate()
         activeTouch = nil
@@ -490,6 +552,10 @@ final class InkCanvasView: UIView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = activeTouch, touches.contains(touch) else { return }
+        if isDraggingElement {
+            isDraggingElement = false
+            elementOverlay?.endDrag(touch, cancelled: true)
+        }
         cancelGesture()
     }
 
@@ -511,8 +577,10 @@ final class InkCanvasView: UIView {
         let pressure: Double = isPencil && touch.maximumPossibleForce > 0
             ? min(1, Double(touch.force / (touch.maximumPossibleForce * 0.5)))
             : 0.5
+        var point = InkPoint(p.x, p.y)
+        if let rulerEdge, let ruler { point = ruler.project(point, ontoEdge: rulerEdge) }
         return StrokeSample(
-            location: InkPoint(p.x, p.y),
+            location: point,
             pressure: pressure,
             altitude: isPencil ? Double(touch.altitudeAngle) : .pi / 2,
             azimuth: isPencil ? Double(touch.azimuthAngle(in: self)) : 0,
@@ -613,7 +681,7 @@ final class InkCanvasView: UIView {
 
     private func restartHoldTimer() {
         holdTimer?.invalidate()
-        guard recognizesShapes else { return }
+        guard recognizesShapes, rulerEdge == nil else { return } // am Lineal ist die Linie schon gerade
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.snapToShape() }
         }
@@ -719,6 +787,7 @@ final class InkCanvasView: UIView {
 
     private func cancelGesture() {
         activeTouch = nil
+        rulerEdge = nil
         samples = []
         holdTimer?.invalidate()
         snappedToShape = false

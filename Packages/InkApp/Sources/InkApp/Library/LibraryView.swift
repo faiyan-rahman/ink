@@ -80,7 +80,7 @@ struct LibraryShell: View {
                     onNew: { sheet = $0 }
                 )
                 .navigationDestination(for: NotebookRoute.self) { route in
-                    NotebookEditorView(model: model, notebookID: route.id)
+                    NotebookWorkspace(model: model, notebookID: route.id)
                         .zoomDestination(id: route.id, in: zoom)
                 }
             }

@@ -127,21 +127,39 @@ enum ElementStyle {
 
 extension UIView {
     /// Berührungen hier dürfen die Seite nicht verschieben oder weiterblättern.
-    var isInsideElementOverlay: Bool {
+    var isInsidePageTool: Bool {
         var view: UIView? = self
         while let current = view {
-            if current is PageElementOverlay { return true }
+            if current is PageElementOverlay || current is PageRulerView { return true }
             view = current.superview
         }
         return false
     }
 }
 
+extension UIScrollView {
+    /// Soll das Wischen hier die Seite bewegen – oder gehört es einem Element
+    /// oder dem Lineal? Antwort für `gestureRecognizerShouldBegin`.
+    func pageToolClaims(_ gesture: UIGestureRecognizer) -> Bool {
+        let isPan = gesture === panGestureRecognizer
+        guard isPan || gesture === pinchGestureRecognizer,
+              let hit = hitTest(gesture.location(in: self), with: nil)
+        else { return false }
+        if isPan, let canvas = hit as? InkCanvasView, canvas.hasElementForFinger(at: gesture.location(in: canvas)) {
+            return true
+        }
+        // Mit zwei Fingern auf dem Lineal wird gedreht, nicht gezoomt.
+        return isPan ? hit.isInsidePageTool : hit is PageRulerView
+    }
+}
+
 /// Rahmen um das ausgewählte Element: ziehen zum Verschieben, Griff unten rechts
 /// für die Größe, Griff oben zum Drehen, Antippen eines Textes zum Schreiben.
+/// Während des Schreibens gehört das Innere dem Text – dann verschiebt der
+/// Griff oben links.
 final class PageElementOverlay: UIView, UITextViewDelegate {
     private enum Grip {
-        case body, resize, rotate
+        case body, move, resize, rotate
     }
 
     private(set) var element: PageElement
@@ -155,6 +173,7 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
 
     private let border = CAShapeLayer()
     private let handles = CAShapeLayer()
+    private let moveIcon = UIImageView(image: UIImage(systemName: "arrow.up.and.down.and.arrow.left.and.right"))
     private var textView: UITextView?
 
     private var dragTouch: UITouch?
@@ -162,6 +181,7 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
     private var dragStart = CGPoint.zero
     private var startElement: PageElement
     private var didMove = false
+    private var tapEdits = true
 
     init(element: PageElement) {
         self.element = element
@@ -176,6 +196,11 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
         handles.strokeColor = UIColor(Esro.indigo).cgColor
         layer.addSublayer(border)
         layer.addSublayer(handles)
+        moveIcon.tintColor = UIColor(Esro.indigo)
+        moveIcon.backgroundColor = .white
+        moveIcon.contentMode = .center
+        moveIcon.layer.borderColor = UIColor(Esro.indigo).cgColor
+        addSubview(moveIcon)
         relayout()
     }
 
@@ -204,7 +229,7 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
         let pad = ElementStyle.padding(for: element)
         view.textContainerInset = UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad)
         view.text = element.text
-        addSubview(view)
+        insertSubview(view, belowSubview: moveIcon)
         textView = view
         applyStyleToTextView()
         relayout()
@@ -237,6 +262,7 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
 
     private var resizeCenter: CGPoint { CGPoint(x: boxRect.maxX, y: boxRect.maxY) }
     private var rotateCenter: CGPoint { CGPoint(x: boxRect.midX, y: boxRect.minY - 24 / zoom) }
+    private var moveCenter: CGPoint { CGPoint(x: boxRect.minX, y: boxRect.minY) }
 
     private func relayout() {
         let box = boxRect
@@ -260,6 +286,12 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
         handles.path = path
         handles.lineWidth = 1.6 / zoom
         CATransaction.commit()
+        let iconSize = 26 / zoom
+        moveIcon.bounds = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
+        moveIcon.center = moveCenter
+        moveIcon.layer.cornerRadius = iconSize / 2
+        moveIcon.layer.borderWidth = 1.6 / zoom
+        moveIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12 / zoom, weight: .semibold)
         setNeedsDisplay()
     }
 
@@ -274,22 +306,41 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
         hypot(point.x - target.x, point.y - target.y) <= 22 / zoom
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        boxRect.contains(point) || isNear(point, resizeCenter) || isNear(point, rotateCenter)
+    private func isOnHandle(_ point: CGPoint) -> Bool {
+        isNear(point, moveCenter) || isNear(point, resizeCenter) || isNear(point, rotateCenter)
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard dragTouch == nil, let touch = touches.first, let parent = superview else { return }
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        boxRect.contains(point) || isOnHandle(point)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // Griffe gehen vor, auch dort, wo sie über dem Text liegen.
+        isOnHandle(point) ? self : super.hitTest(point, with: event)
+    }
+
+    /// Eine Geste beginnen. `edits`: Antippen öffnet danach den Text.
+    func startDrag(_ touch: UITouch, edits: Bool) {
+        guard dragTouch == nil, let parent = superview else { return }
         dragTouch = touch
+        tapEdits = edits
         let local = touch.location(in: self)
-        grip = isNear(local, resizeCenter) ? .resize : isNear(local, rotateCenter) ? .rotate : .body
+        if isNear(local, moveCenter) {
+            grip = .move
+        } else if isNear(local, resizeCenter) {
+            grip = .resize
+        } else if isNear(local, rotateCenter) {
+            grip = .rotate
+        } else {
+            grip = .body
+        }
         dragStart = touch.location(in: parent)
         startElement = element
         didMove = false
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = dragTouch, touches.contains(touch), let parent = superview else { return }
+    func continueDrag(_ touch: UITouch) {
+        guard touch === dragTouch, let parent = superview else { return }
         let point = touch.location(in: parent)
         if !didMove {
             guard hypot(point.x - dragStart.x, point.y - dragStart.y) > 3 / zoom else { return }
@@ -298,7 +349,7 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
         }
         let middle = CGPoint(x: startElement.x, y: startElement.y)
         switch grip {
-        case .body:
+        case .body, .move:
             element.x = min(Double(parent.bounds.width), max(0, startElement.x + Double(point.x - dragStart.x)))
             element.y = min(Double(parent.bounds.height), max(0, startElement.y + Double(point.y - dragStart.y)))
         case .resize:
@@ -320,20 +371,30 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
         onChange?(element, false)
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = dragTouch, touches.contains(touch) else { return }
+    func endDrag(_ touch: UITouch, cancelled: Bool) {
+        guard touch === dragTouch else { return }
         dragTouch = nil
         if didMove {
             onChange?(element, true)
-        } else if grip == .body {
+        } else if !cancelled, grip == .body, tapEdits {
             beginEditing()
         }
     }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = touches.first { startDrag(touch, edits: true) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = dragTouch, touches.contains(touch) { continueDrag(touch) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = dragTouch, touches.contains(touch) { endDrag(touch, cancelled: false) }
+    }
+
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = dragTouch, touches.contains(touch) else { return }
-        dragTouch = nil
-        if didMove { onChange?(element, true) }
+        if let touch = dragTouch, touches.contains(touch) { endDrag(touch, cancelled: true) }
     }
 }
 

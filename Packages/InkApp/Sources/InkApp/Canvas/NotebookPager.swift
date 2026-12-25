@@ -60,7 +60,11 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
     var loadedCanvases: [InkCanvasView] { loaded.values.map(\.canvas) }
 
     override func touchesShouldCancel(in view: UIView) -> Bool {
-        view.isInsideElementOverlay ? false : super.touchesShouldCancel(in: view)
+        view.isInsidePageTool ? false : super.touchesShouldCancel(in: view)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        pageToolClaims(gestureRecognizer) ? false : super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     func setPages(_ new: [PageInfo]) {
@@ -235,7 +239,11 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     override func touchesShouldCancel(in view: UIView) -> Bool {
-        view.isInsideElementOverlay ? false : super.touchesShouldCancel(in: view)
+        view.isInsidePageTool ? false : super.touchesShouldCancel(in: view)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        pageToolClaims(gestureRecognizer) ? false : super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     override func layoutSubviews() {

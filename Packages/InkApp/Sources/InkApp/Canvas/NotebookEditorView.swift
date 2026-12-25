@@ -33,6 +33,10 @@ final class InkEditorModel {
     private(set) var textStyle = PageElement()
     /// Verschiebung der Werkzeugleiste gegenüber unten in der Mitte.
     private(set) var toolbarOffset = CGSize.zero
+    /// An welchem Rand die Leiste senkrecht angedockt ist.
+    private(set) var toolbarDock = ToolbarDock.free
+    /// Das Lineal (`nil` = ausgeblendet). Es bleibt beim Blättern an seinem Platz.
+    private(set) var ruler: Ruler?
 
     @ObservationIgnored private var notebookID: UUID?
     @ObservationIgnored private var canvases: [UUID: InkCanvasView] = [:]
@@ -112,6 +116,24 @@ final class InkEditorModel {
     func setToolbarOffset(_ offset: CGSize) {
         toolbarOffset = offset
         savePreferences()
+    }
+
+    func setToolbarPlacement(dock: ToolbarDock, offset: CGSize) {
+        toolbarDock = dock
+        setToolbarOffset(offset)
+    }
+
+    func toggleRuler() {
+        if ruler != nil {
+            setRuler(nil)
+        } else if let canvas = currentCanvas {
+            setRuler(Ruler(center: InkPoint(canvas.bounds.midX, canvas.bounds.midY), thickness: 52))
+        }
+    }
+
+    private func setRuler(_ new: Ruler?) {
+        ruler = new
+        for canvas in canvases.values { canvas.ruler = new }
     }
 
     func selectColor(_ color: InkColor) {
@@ -200,6 +222,8 @@ final class InkEditorModel {
             guard let self, pageID == self.currentPageID else { return }
             self.selectedElement = element
         }
+        canvas.onRulerChange = { [weak self] changed in self?.setRuler(changed) }
+        canvas.ruler = ruler
         canvas.load(content(for: pageID))
         if pageID == currentPageID { refreshHistory() }
     }
@@ -373,6 +397,7 @@ final class InkEditorModel {
         var textStyle: PageElement?
         var toolbarX: Double?
         var toolbarY: Double?
+        var toolbarDock: String?
     }
 
     private static let preferencesKey = "esro.editor.preferences"
@@ -388,7 +413,8 @@ final class InkEditorModel {
             recognizeShapes: recognizeShapes,
             textStyle: textStyle,
             toolbarX: Double(toolbarOffset.width),
-            toolbarY: Double(toolbarOffset.height))
+            toolbarY: Double(toolbarOffset.height),
+            toolbarDock: toolbarDock.rawValue)
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.preferencesKey)
         }
@@ -400,6 +426,7 @@ final class InkEditorModel {
         else { return }
         if let style = prefs.textStyle { textStyle = style }
         toolbarOffset = CGSize(width: prefs.toolbarX ?? 0, height: prefs.toolbarY ?? 0)
+        toolbarDock = prefs.toolbarDock.flatMap(ToolbarDock.init(rawValue:)) ?? .free
         for (key, value) in prefs.settings {
             if let pen = PenKind(rawValue: key) { penSettings[pen] = value }
         }
@@ -431,10 +458,111 @@ extension InkColor {
     }
 }
 
+/// Hält das gerade offene Notizbuch. Ein Tab-Wechsel tauscht den Editor aus,
+/// ohne durch die Bibliothek zu gehen.
+struct NotebookWorkspace: View {
+    let model: LibraryModel
+
+    @State private var activeID: UUID
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: LibraryModel, notebookID: UUID) {
+        self.model = model
+        _activeID = State(initialValue: notebookID)
+    }
+
+    var body: some View {
+        NotebookEditorView(
+            model: model,
+            notebookID: activeID,
+            onSelectNotebook: { activeID = $0 },
+            onCloseNotebook: close)
+            .id(activeID) // eigener Editor-Zustand für jedes Notizbuch
+    }
+
+    private func close(_ notebookID: UUID) {
+        let next = model.closeTab(notebookID)
+        guard notebookID == activeID else { return }
+        if let next {
+            activeID = next
+        } else {
+            dismiss()
+        }
+    }
+}
+
+/// Die offenen Notizbücher in der oberen Leiste.
+struct NotebookTabStrip: View {
+    let model: LibraryModel
+    let activeID: UUID
+    let onSelect: (UUID) -> Void
+    let onClose: (UUID) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(model.tabNotebooks) { notebook in
+                    tab(notebook)
+                }
+                let closed = model.closedRecentNotebooks
+                if !closed.isEmpty {
+                    Menu {
+                        ForEach(closed) { notebook in
+                            Button(notebook.title.isEmpty ? "Ohne Titel" : notebook.title) { onSelect(notebook.id) }
+                        }
+                    } label: {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                    }
+                    .accessibilityLabel("Notizbuch wieder öffnen")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func tab(_ notebook: Notebook) -> some View {
+        let active = notebook.id == activeID
+        return HStack(spacing: 0) {
+            Button {
+                if !active { onSelect(notebook.id) }
+            } label: {
+                Text(notebook.title.isEmpty ? "Ohne Titel" : notebook.title)
+                    .font(.footnote.weight(active ? .semibold : .regular))
+                    .lineLimit(1)
+                    .frame(maxWidth: 130)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 2)
+                    .frame(height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                onClose(notebook.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tab schließen")
+        }
+        .foregroundStyle(active ? Esro.indigo : Color.primary)
+        .background(active ? Esro.indigo.opacity(0.15) : Color.secondary.opacity(0.1), in: Capsule())
+    }
+}
+
 /// Ein Notizbuch zum Schreiben: Seiten wischen, Deckblatt vorne.
 struct NotebookEditorView: View {
     let model: LibraryModel
     let notebookID: UUID
+    let onSelectNotebook: (UUID) -> Void
+    let onCloseNotebook: (UUID) -> Void
 
     @State private var editor = InkEditorModel()
     @State private var jumpTo: UUID?
@@ -465,6 +593,10 @@ struct NotebookEditorView: View {
                 title: title,
                 pageLabel: pageLabel(count: pages.count),
                 editor: editor,
+                model: model,
+                notebookID: notebookID,
+                onSelectNotebook: onSelectNotebook,
+                onCloseNotebook: onCloseNotebook,
                 canDeletePage: editor.currentPageIndex > 0,
                 onBack: {
                     editor.deselectElement()
@@ -492,6 +624,8 @@ struct NotebookEditorView: View {
             editor.open(notebookID: notebookID)
             editor.onSaved = { [model] in model.pageSaved() }
             model.onPageFileChanged = { [editor] pageID in editor.reloadFromDisk(pageID: pageID) }
+            model.pageFileObserver = notebookID
+            model.openTab(notebookID)
             model.ensurePages(for: notebookID)
             if let notebook { model.markOpened(notebook) }
         }
@@ -506,7 +640,10 @@ struct NotebookEditorView: View {
         .onDisappear {
             editor.deselectElement()
             editor.saveNow()
-            model.onPageFileChanged = nil
+            if model.pageFileObserver == notebookID {
+                model.onPageFileChanged = nil
+                model.pageFileObserver = nil
+            }
             model.syncNow()
         }
     }
@@ -552,79 +689,181 @@ struct NotebookPagerRepresentable: UIViewRepresentable {
 
 // MARK: - Werkzeugleiste
 
-/// Die Leisten unten, zusammen frei verschiebbar. Bleibt immer ganz im Bild,
-/// auch wenn die Tastatur auftaucht oder das iPad gedreht wird.
+/// Wo die Werkzeugleiste liegt: frei (waagerecht) oder senkrecht an einem Rand.
+enum ToolbarDock: String {
+    case free, left, right
+}
+
+/// Die Leisten: frei verschiebbar. An den linken oder rechten Rand geschoben,
+/// legt sich die Werkzeugleiste senkrecht dorthin und bleibt. Vom Rand weggezogen,
+/// wird sie wieder waagerecht. Sie bleibt immer ganz im Bild, auch mit Tastatur.
 struct ToolDock: View {
     let editor: InkEditorModel
 
-    @State private var dockSize = CGSize.zero
-    @State private var dragStart: CGSize?
+    @State private var toolbarSize = CGSize.zero
+    @State private var barsSize = CGSize.zero
+    /// Waagerechte Breite, gemerkt für den Moment des Abdockens.
+    @State private var freeWidth: CGFloat = 600
+    @State private var dragBase: CGSize?
+
+    private static let bottomInset: CGFloat = 18
+    private static let edgeInset: CGFloat = 12
+    /// So nah am Rand dockt der Finger an.
+    private static let dockZone: CGFloat = 44
+    /// So weit über den Rand hinaus muss die Leiste geschoben werden.
+    private static let dockOvershoot: CGFloat = 80
+    /// So weit vom Rand weg dockt sie wieder ab.
+    private static let undockDistance: CGFloat = 150
+    /// Griff: Abstand zum Anfang der Leiste.
+    private static let gripInset: CGFloat = 22
 
     var body: some View {
         GeometryReader { proxy in
-            let range = movableRange(in: proxy.size)
-            VStack(spacing: 10) {
-                if let element = editor.selectedElement {
-                    ElementBar(editor: editor, element: element)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if editor.hasSelection {
-                    SelectionBar(editor: editor)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if editor.tool == .pipette {
-                    Label("Tippe auf eine Linie, um ihre Farbe zu übernehmen", systemImage: "eyedropper")
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .esroGlass(in: Capsule())
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if editor.tool == .elements, editor.selectedElement == nil {
-                    Label("Tippe auf die Seite, um Text zu schreiben", systemImage: "textformat")
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .esroGlass(in: Capsule())
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+            let size = proxy.size
+            let origin = proxy.frame(in: .global).origin
+            let position = toolbarPosition(in: size)
+            ZStack(alignment: .bottom) {
+                bars
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { barsSize = $0 }
+                    .offset(barsOffset(toolbar: position, in: size))
+
                 InkToolbar(
                     editor: editor,
-                    onDrag: { translation in
-                        let start = dragStart ?? editor.toolbarOffset
-                        dragStart = start
-                        editor.setToolbarOffset(CGSize(
-                            width: start.width + translation.width,
-                            height: start.height + translation.height))
+                    onDrag: { value in
+                        drag(value, location: CGPoint(x: value.location.x - origin.x, y: value.location.y - origin.y), in: size)
                     },
-                    onDragEnd: { dragStart = nil },
+                    onDragEnd: { dragBase = nil },
                     onReset: {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            editor.setToolbarOffset(.zero)
+                            editor.setToolbarPlacement(dock: .free, offset: .zero)
                         }
                     })
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
+                        toolbarSize = new
+                        if editor.toolbarDock == .free { freeWidth = new.width }
+                    }
+                    .offset(position)
             }
-            .padding(.bottom, 18)
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { dockSize = $0 }
-            .offset(
-                x: min(range.x, max(-range.x, editor.toolbarOffset.width)),
-                y: max(-range.y, min(0, editor.toolbarOffset.height)))
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+            .frame(width: size.width, height: size.height, alignment: .bottom)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.toolbarDock)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.tool)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.hasSelection)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.selectedElement?.id)
         }
     }
 
-    private func movableRange(in size: CGSize) -> (x: CGFloat, y: CGFloat) {
-        (max(0, (size.width - dockSize.width) / 2), max(0, size.height - dockSize.height - 8))
+    @ViewBuilder
+    private var bars: some View {
+        VStack(spacing: 10) {
+            if let element = editor.selectedElement {
+                ElementBar(editor: editor, element: element)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if editor.hasSelection {
+                SelectionBar(editor: editor)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if editor.tool == .pipette {
+                hint("Tippe auf eine Linie, um ihre Farbe zu übernehmen", systemImage: "eyedropper")
+            }
+            if editor.tool == .elements, editor.selectedElement == nil {
+                hint("Tippe auf die Seite, um zu schreiben · Text und Sticker direkt ziehen", systemImage: "textformat")
+            }
+        }
+    }
+
+    private func hint(_ text: String, systemImage: String) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .esroGlass(in: Capsule())
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    // MARK: Position
+
+    private func freeRangeX(in size: CGSize) -> CGFloat {
+        max(0, (size.width - toolbarSize.width) / 2 - 8)
+    }
+
+    private func clampedFree(_ offset: CGSize, in size: CGSize) -> CGSize {
+        let rangeX = freeRangeX(in: size)
+        let rangeY = max(0, size.height - toolbarSize.height - Self.bottomInset - 8)
+        return CGSize(
+            width: min(rangeX, max(-rangeX, offset.width)),
+            height: max(-rangeY, min(0, offset.height)))
+    }
+
+    private func toolbarPosition(in size: CGSize) -> CGSize {
+        let offset = editor.toolbarOffset
+        switch editor.toolbarDock {
+        case .free:
+            let free = clampedFree(offset, in: size)
+            return CGSize(width: free.width, height: free.height - Self.bottomInset)
+        case .left, .right:
+            let side = max(0, (size.width - toolbarSize.width) / 2 - Self.edgeInset)
+            let rangeY = max(8, size.height - toolbarSize.height - 8)
+            return CGSize(
+                width: editor.toolbarDock == .left ? -side : side,
+                height: max(-rangeY, min(-8, offset.height)))
+        }
+    }
+
+    private func barsOffset(toolbar: CGSize, in size: CGSize) -> CGSize {
+        guard editor.toolbarDock == .free else {
+            return CGSize(width: 0, height: -Self.bottomInset) // unten in der Mitte
+        }
+        let range = max(0, (size.width - barsSize.width) / 2 - 8)
+        return CGSize(
+            width: min(range, max(-range, toolbar.width)),
+            height: toolbar.height - toolbarSize.height - 10)
+    }
+
+    // MARK: Ziehen
+
+    private func drag(_ value: DragGesture.Value, location: CGPoint, in size: CGSize) {
+        switch editor.toolbarDock {
+        case .free:
+            let base = dragBase ?? clampedFree(editor.toolbarOffset, in: size)
+            dragBase = base
+            let raw = CGSize(width: base.width + value.translation.width, height: base.height + value.translation.height)
+            let overshoot = abs(raw.width) - freeRangeX(in: size)
+            let atEdge = location.x < Self.dockZone || location.x > size.width - Self.dockZone
+            if atEdge || overshoot > Self.dockOvershoot {
+                let dock: ToolbarDock = atEdge
+                    ? (location.x < size.width / 2 ? .left : .right)
+                    : (raw.width < 0 ? .left : .right)
+                dragBase = nil
+                editor.setToolbarPlacement(dock: dock, offset: CGSize(width: 0, height: dockedY(finger: location.y, in: size)))
+            } else {
+                editor.setToolbarOffset(raw)
+            }
+        case .left, .right:
+            let distance = editor.toolbarDock == .left ? location.x : size.width - location.x
+            if distance > Self.undockDistance {
+                // Griff unter dem Finger lassen, Leiste wieder waagerecht.
+                let new = CGSize(
+                    width: location.x - Self.gripInset + freeWidth / 2 - size.width / 2,
+                    height: location.y + 27 + Self.bottomInset - size.height)
+                dragBase = CGSize(width: new.width - value.translation.width, height: new.height - value.translation.height)
+                editor.setToolbarPlacement(dock: .free, offset: new)
+            } else {
+                editor.setToolbarOffset(CGSize(width: 0, height: dockedY(finger: location.y, in: size)))
+            }
+        }
+    }
+
+    /// Senkrecht liegt der Griff oben: Der Finger hält ihn, der Rest hängt darunter.
+    private func dockedY(finger: CGFloat, in size: CGSize) -> CGFloat {
+        finger + toolbarSize.height - Self.gripInset - size.height
     }
 }
 
 /// Stift und Radierer nebeneinander. Nochmals antippen öffnet die Einstellungen.
 struct InkToolbar: View {
     let editor: InkEditorModel
-    let onDrag: (CGSize) -> Void
+    let onDrag: (DragGesture.Value) -> Void
     let onDragEnd: () -> Void
     let onReset: () -> Void
 
@@ -632,8 +871,19 @@ struct InkToolbar: View {
     @State private var showEraserOptions = false
     @State private var showStickers = false
 
+    private var isVertical: Bool { editor.toolbarDock != .free }
+
+    private var popoverEdge: Edge {
+        switch editor.toolbarDock {
+        case .free: .top
+        case .left: .trailing
+        case .right: .leading
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
+        let layout = isVertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        layout {
             grip
 
             toolButton("Stift", selected: editor.isPen) {
@@ -641,7 +891,7 @@ struct InkToolbar: View {
             } label: {
                 ToolIcon(kind: .pen(editor.lastPen), ink: editor.color.swiftUIColor)
             }
-            .popover(isPresented: $showPenOptions, arrowEdge: .bottom) {
+            .popover(isPresented: $showPenOptions, arrowEdge: popoverEdge) {
                 PenOptionsView(editor: editor)
             }
 
@@ -650,7 +900,7 @@ struct InkToolbar: View {
             } label: {
                 ToolIcon(kind: editor.lastEraserPartial ? .pointEraser : .eraser)
             }
-            .popover(isPresented: $showEraserOptions, arrowEdge: .bottom) {
+            .popover(isPresented: $showEraserOptions, arrowEdge: popoverEdge) {
                 EraserOptionsView(editor: editor)
             }
 
@@ -673,15 +923,34 @@ struct InkToolbar: View {
                 Image(systemName: "face.smiling")
                     .font(.system(size: 21))
             }
-            .popover(isPresented: $showStickers, arrowEdge: .bottom) {
+            .popover(isPresented: $showStickers, arrowEdge: popoverEdge) {
                 StickerPicker { sticker in
                     showStickers = false
                     editor.addSticker(sticker)
                 }
             }
 
+            toolButton("Lineal", selected: editor.ruler != nil) {
+                editor.toggleRuler()
+            } label: {
+                Image(systemName: "ruler")
+                    .font(.system(size: 19, weight: .medium))
+            }
+
             divider
 
+            // Senkrecht und mit Tastatur wird es eng; die Textfarbe steht dann in der Textleiste.
+            if !isVertical || editor.selectedElement == nil {
+                colorTools
+            }
+        }
+        .padding(.horizontal, isVertical ? 5 : 10)
+        .padding(.vertical, 5)
+        .esroGlass(in: Capsule())
+    }
+
+    @ViewBuilder
+    private var colorTools: some View {
             ForEach(editor.swatches, id: \.self) { swatch in
                 let selected = swatch == editor.color && editor.isPen
                 Button {
@@ -707,22 +976,19 @@ struct InkToolbar: View {
             } label: {
                 ToolIcon(kind: .pipette)
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .esroGlass(in: Capsule())
     }
 
     /// Griff zum Verschieben. Zweimal tippen bringt die Leiste zurück nach unten.
     private var grip: some View {
         Image(systemName: "circle.grid.2x3.fill")
             .font(.system(size: 11))
+            .rotationEffect(isVertical ? .degrees(90) : .zero)
             .foregroundStyle(.secondary)
-            .frame(width: 26, height: 44)
+            .frame(width: isVertical ? 44 : 26, height: isVertical ? 26 : 44)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                    .onChanged { onDrag($0.translation) }
+                    .onChanged { onDrag($0) }
                     .onEnded { _ in onDragEnd() })
             .onTapGesture(count: 2, perform: onReset)
             .accessibilityLabel("Leiste verschieben")
@@ -737,8 +1003,8 @@ struct InkToolbar: View {
     private var divider: some View {
         Rectangle()
             .fill(Color.secondary.opacity(0.25))
-            .frame(width: 1, height: 28)
-            .padding(.horizontal, 4)
+            .frame(width: isVertical ? 28 : 1, height: isVertical ? 1 : 28)
+            .padding(isVertical ? .vertical : .horizontal, 4)
     }
 
     private func toolButton<Label: View>(
@@ -1078,6 +1344,10 @@ struct EditorTopBar: View {
     let title: String
     let pageLabel: String
     let editor: InkEditorModel
+    let model: LibraryModel
+    let notebookID: UUID
+    let onSelectNotebook: (UUID) -> Void
+    let onCloseNotebook: (UUID) -> Void
     let canDeletePage: Bool
     let onBack: () -> Void
     let onShowPages: () -> Void
@@ -1114,7 +1384,11 @@ struct EditorTopBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Seitenübersicht")
 
-            Spacer(minLength: 12)
+            NotebookTabStrip(
+                model: model,
+                activeID: notebookID,
+                onSelect: onSelectNotebook,
+                onClose: onCloseNotebook)
 
             StudyTimerView(timer: StudyTimer.shared)
 

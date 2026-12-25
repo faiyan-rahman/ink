@@ -39,6 +39,10 @@ final class LibraryModel {
     private(set) var lastBackupError: String?
     /// Datei einer Seite wurde aus der Cloud ersetzt (der offene Editor lädt neu).
     @ObservationIgnored var onPageFileChanged: (@MainActor (UUID) -> Void)?
+    /// Welches Notizbuch `onPageFileChanged` gesetzt hat. Beim Tab-Wechsel erscheint
+    /// das neue Notizbuch, bevor das alte ganz weg ist – das alte darf es nicht löschen.
+    @ObservationIgnored var pageFileObserver: UUID?
+    private(set) var tabs = OpenTabs()
 
     let userID: UUID
 
@@ -70,6 +74,10 @@ final class LibraryModel {
         backup = PageBackup(
             blobs: SupabaseBlobStore(backend: backend),
             manifestURL: directory.appending(path: "page-backup.json"))
+        if let data = UserDefaults.standard.data(forKey: Self.tabsKey(userID)),
+           let stored = try? JSONDecoder().decode(OpenTabs.self, from: data) {
+            tabs = stored
+        }
         scheduler = SyncScheduler { [weak self] in
             await self?.runSync()
         }
@@ -109,6 +117,41 @@ final class LibraryModel {
             guard !Task.isCancelled else { return }
             self?.syncNow()
         }
+    }
+
+    // MARK: Tabs
+
+    private static func tabsKey(_ userID: UUID) -> String {
+        "esro.tabs." + userID.lowercasedString
+    }
+
+    private func saveTabs() {
+        if let data = try? JSONEncoder().encode(tabs) {
+            UserDefaults.standard.set(data, forKey: Self.tabsKey(userID))
+        }
+    }
+
+    /// Offene Notizbücher, ohne gelöschte.
+    var tabNotebooks: [Notebook] {
+        tabs.ids.compactMap { notebook($0) }
+    }
+
+    /// Zuletzt benutzte Notizbücher, die gerade keinen Tab haben.
+    var closedRecentNotebooks: [Notebook] {
+        Array(recent.filter { !tabs.ids.contains($0.id) }.prefix(8))
+    }
+
+    func openTab(_ notebookID: UUID) {
+        tabs.open(notebookID)
+        saveTabs()
+    }
+
+    /// Gibt das Notizbuch zurück, zu dem gewechselt werden kann.
+    func closeTab(_ notebookID: UUID) -> UUID? {
+        tabs.keep(only: Set(notebooks.map(\.id)))
+        let next = tabs.close(notebookID)
+        saveTabs()
+        return next
     }
 
     // MARK: Abfragen
