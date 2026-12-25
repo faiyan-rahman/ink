@@ -40,9 +40,8 @@ Grenze: Geht eine Geräteuhr falsch, stimmt LWW nicht. Später ggf. Hybrid Logic
 
 ## Echtzeit
 
-- **Striche:** privater Broadcast-Kanal `page:<uuid>` pro Seite (`InkCore/Sync/StrokeDelta.swift`). Nur fertige Striche, keine Einzelpunkte. Die RLS-Policies auf `realtime.messages` erlauben Senden/Empfangen nur, wenn dir die Seite gehört. Client: `supabase.channel(RealtimeTopic.page(id)) { $0.isPrivate = true }`.
-- **Seite sichern (umgesetzt, `PageBackup`):** nach einer Schreibpause von 20 s, beim Schließen und beim App-Wechsel die `InkCodec`-Datei nach Storage (`drawings/<owner>/<page>.drawing`, upsert), dann `drawing_path` in der `pages`-Zeile setzen. Fehlt die Datei auf dem Gerät, kommt sie zurück. Hat ein Gerät den Cloud-Stand nie gesehen, werden die Striche zusammengeführt statt überschrieben. Grenze bis Phase C: Schreiben zwei Geräte abwechselnd auf derselben Seite, gewinnt der letzte Upload.
-- **Live-Übertragung (Phase C, noch offen):** Nach dem Upload steigt `version` der `pages`-Zeile. Andere Geräte laden neu, wenn `version` größer ist als die, auf der ihre Deltas basieren.
+- **Striche und Position (umgesetzt, `LiveChannel`, `LiveSession`):** ein privater Broadcast-Kanal `user:<user-id>` je Benutzer statt einer pro Seite. Die RLS-Policies auf `realtime.messages` lassen nur den Benutzer selbst hinein. Änderungen (`PageDelta`) und der entstehende Strich sind nur die schnelle Vorschau und werden beim Empfänger nicht gespeichert; die verlässliche Fassung kommt über das Backup. Nachricht `changed` stößt bei den anderen den Abgleich an.
+- **Seite sichern (umgesetzt, `PageBackup`):** nach einer Schreibpause von 20 s, beim Schließen und beim App-Wechsel die `InkCodec`-Datei nach Storage (`drawings/<owner>/<page>.drawing`, upsert), dann `drawing_path` in der `pages`-Zeile setzen. Fehlt die Datei auf dem Gerät, kommt sie zurück. Hat ein Gerät den Cloud-Stand nie gesehen, werden die Striche zusammengeführt statt überschrieben. Jeder Upload setzt eine neue `drawing_revision`. Ein anderes Gerät ersetzt seine Datei, wenn nur die Cloud neu ist, und führt zusammen, wenn beide neu sind.
 - **Bibliothek:** Postgres Changes auf allen Tabellen (Publication `supabase_realtime`). RLS gilt auch dort.
 
 ## Sicherheit

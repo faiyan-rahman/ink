@@ -176,6 +176,9 @@ public struct Page: SyncableRecord {
     public var width: Double
     public var height: Double
     public var drawingPath: String?
+    /// Ändert sich bei jedem Upload der Handschrift. So erkennen andere Geräte
+    /// eine neuere Fassung.
+    public var drawingRevision: String?
     /// Kapitelname fürs Register. `nil` = kein Kapitel.
     public var sectionTitle: String?
     /// Optional, weil früher gespeicherte Seiten das Feld noch nicht haben.
@@ -213,6 +216,7 @@ public struct Page: SyncableRecord {
         self.width = width
         self.height = height
         self.drawingPath = nil
+        self.drawingRevision = nil
         self.sectionTitle = nil
         self.bookmarked = false
         self.pdfDocumentID = pdf?.documentID
@@ -239,6 +243,7 @@ public struct Page: SyncableRecord {
         case sortIndex = "sort_index"
         case template, width, height
         case drawingPath = "drawing_path"
+        case drawingRevision = "drawing_revision"
         case sectionTitle = "section_title"
         case bookmarked
         case pdfDocumentID = "pdf_document_id"
@@ -260,6 +265,7 @@ public struct Page: SyncableRecord {
         try c.encode(width, forKey: .width)
         try c.encode(height, forKey: .height)
         try c.encode(drawingPath, forKey: .drawingPath)
+        try c.encode(drawingRevision, forKey: .drawingRevision)
         try c.encode(sectionTitle, forKey: .sectionTitle)
         try c.encode(isBookmarked, forKey: .bookmarked)
         try c.encode(pdfDocumentID, forKey: .pdfDocumentID)

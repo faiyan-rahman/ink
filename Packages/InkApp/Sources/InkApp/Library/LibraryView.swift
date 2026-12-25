@@ -27,8 +27,13 @@ struct LibraryView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            // App kommt wieder nach vorne → gleich synchronisieren.
-            if phase == .active { model?.syncNow() }
+            // App kommt wieder nach vorne → gleich synchronisieren und wieder live gehen.
+            if phase == .active {
+                model?.syncNow()
+                model?.live.resume()
+            } else if phase == .background {
+                model?.live.pause()
+            }
         }
     }
 }
@@ -93,6 +98,20 @@ struct LibraryShell: View {
         }
         // „Öffnen in EsroNote“ aus der Dateien-App, Safari oder Mail.
         .onOpenURL { url in importFiles([url]) }
+        // Anderes Gerät schreibt: in der Bibliothek zum Mitlesen anbieten.
+        .overlay(alignment: .bottom) {
+            if path.isEmpty, model.live.followedID == nil {
+                LiveBanner(model: model)
+            }
+        }
+        .onChange(of: model.live.followedPosition?.notebookID) { _, id in
+            guard let id, path.isEmpty else { return }
+            if model.notebook(id) != nil {
+                path.append(NotebookRoute(id: id))
+            } else {
+                model.syncNow() // Notizbuch ist noch nicht angekommen
+            }
+        }
         .overlay {
             if let status = model.importStatus {
                 ProgressView(status)

@@ -5,9 +5,9 @@ public enum PageBackupAction: Equatable, Sendable {
     case nothing
     /// Datei hat sich geändert (oder war noch nie in der Cloud).
     case upload
-    /// Datei fehlt auf dem Gerät, aber in der Cloud gibt es sie.
+    /// Datei fehlt auf dem Gerät oder ist unverändert, und in der Cloud gibt es Neueres.
     case restore
-    /// Beide Seiten haben Striche, und dieses Gerät kennt den Cloud-Stand nicht.
+    /// Beide Seiten haben Änderungen, die die andere nicht kennt.
     case merge
 
     /// Die Grundregel: Was dieses Gerät nie gesehen hat, wird nie überschrieben.
@@ -16,10 +16,25 @@ public enum PageBackupAction: Equatable, Sendable {
     ///   - localStamp: Stempel der Datei auf dem Gerät, `nil` = keine Datei.
     ///   - syncedStamp: Stempel beim letzten Abgleich, `nil` = noch nie abgeglichen.
     ///   - hasRemote: Die Seite ist laut `drawing_path` schon in der Cloud.
-    public static func decide(localStamp: String?, syncedStamp: String?, hasRemote: Bool) -> PageBackupAction {
+    ///   - remoteRevision: Revision laut Server. `nil` = Seite von vor dem Live-Update.
+    ///   - syncedRevision: Revision beim letzten Abgleich dieses Geräts.
+    public static func decide(
+        localStamp: String?,
+        syncedStamp: String?,
+        hasRemote: Bool,
+        remoteRevision: String? = nil,
+        syncedRevision: String? = nil
+    ) -> PageBackupAction {
         guard let localStamp else { return hasRemote ? .restore : .nothing }
         guard let syncedStamp else { return hasRemote ? .merge : .upload }
-        return localStamp == syncedStamp ? .nothing : .upload
+        let localChanged = localStamp != syncedStamp
+        let remoteChanged = remoteRevision != nil && remoteRevision != syncedRevision
+        switch (localChanged, remoteChanged) {
+        case (false, false): return .nothing
+        case (true, false): return .upload
+        case (false, true): return .restore // ersetzen, damit auch Radiertes verschwindet
+        case (true, true): return .merge
+        }
     }
 }
 
@@ -29,18 +44,22 @@ public struct PageBackupItem: Sendable {
     public let fileURL: URL
     public let remotePath: StoragePath
     public let hasRemote: Bool
+    public let remoteRevision: String?
 
     public init(page: Page, fileURL: URL) {
         pageID = page.id
         self.fileURL = fileURL
         remotePath = page.defaultDrawingPath
         hasRemote = page.drawingPath != nil
+        remoteRevision = page.drawingRevision
     }
 }
 
 public struct PageBackupReport: Equatable, Sendable {
     /// Jetzt in der Cloud: Die Seite braucht `drawing_path`, falls noch nicht gesetzt.
     public var uploaded: Set<UUID> = []
+    /// Die neue Revision jeder hochgeladenen Seite: gehört in die `pages`-Zeile.
+    public var revisions: [UUID: String] = [:]
     /// Datei auf dem Gerät wurde ersetzt: Ein offener Editor muss neu laden.
     public var changedOnDevice: Set<UUID> = []
     /// Hat nicht geklappt und wird beim nächsten Lauf erneut versucht.
@@ -58,13 +77,19 @@ public struct PageBackupReport: Equatable, Sendable {
 /// eine Datei geändert hat, verrät ihr Stempel (Größe + Änderungszeit). So muss
 /// nicht bei jedem Lauf jede Seite gelesen werden.
 ///
-/// Grenze: Schreiben zwei Geräte abwechselnd auf derselben Seite, gewinnt der
-/// letzte Upload. Das Zusammenführen kommt mit der Live-Übertragung (Phase C).
+/// Mehrere Geräte: Jeder Upload bekommt eine neue Revision. Hat nur die Cloud sich
+/// geändert, wird die Datei ersetzt. Haben beide sich geändert, werden die Stände
+/// zusammengeführt; dabei kann auf der anderen Seite Radiertes zurückkommen.
 public actor PageBackup {
     private let blobs: any BlobStore
     private let manifestURL: URL
-    /// Seiten-ID → Stempel beim letzten Abgleich.
-    private var manifest: [UUID: String]
+    private struct Entry: Codable, Equatable {
+        var stamp: String
+        var revision: String?
+    }
+
+    /// Seiten-ID → Stand beim letzten Abgleich.
+    private var manifest: [UUID: Entry]
 
     public init(blobs: any BlobStore, manifestURL: URL) {
         self.blobs = blobs
@@ -72,12 +97,20 @@ public actor PageBackup {
         // Fehlt oder ist die Liste kaputt, gilt jede Seite als noch nicht
         // abgeglichen: Das kostet einen Upload oder wird zusammengeführt,
         // verliert aber nichts.
-        if let data = try? Data(contentsOf: manifestURL),
-           let stored = try? JSONDecoder().decode([UUID: String].self, from: data) {
+        let data = try? Data(contentsOf: manifestURL)
+        if let data, let stored = try? JSONDecoder().decode([UUID: Entry].self, from: data) {
             manifest = stored
+        } else if let data, let old = try? JSONDecoder().decode([UUID: String].self, from: data) {
+            // Liste aus der Zeit vor der Live-Übertragung: nur Stempel.
+            manifest = old.mapValues { Entry(stamp: $0, revision: nil) }
         } else {
             manifest = [:]
         }
+    }
+
+    /// Stempel beim letzten Abgleich (für Tests).
+    func syncedStamp(for pageID: UUID) -> String? {
+        manifest[pageID]?.stamp
     }
 
     public func run(_ items: [PageBackupItem]) async -> PageBackupReport {
@@ -101,8 +134,10 @@ public actor PageBackup {
     private func process(_ item: PageBackupItem, report: inout PageBackupReport) async throws {
         let action = PageBackupAction.decide(
             localStamp: Self.stamp(of: item.fileURL),
-            syncedStamp: manifest[item.pageID],
-            hasRemote: item.hasRemote)
+            syncedStamp: manifest[item.pageID]?.stamp,
+            hasRemote: item.hasRemote,
+            remoteRevision: item.remoteRevision,
+            syncedRevision: manifest[item.pageID]?.revision)
         switch action {
         case .nothing:
             break
@@ -122,8 +157,10 @@ public actor PageBackup {
         let data = try Data(contentsOf: item.fileURL)
         _ = try InkCodec.decodeContent(data) // Eine kaputte Datei darf kein Backup ersetzen.
         try await blobs.put(data, at: item.remotePath)
-        remember(stamp, for: item.pageID)
+        let revision = UUID().uuidString
+        remember(stamp, revision: revision, for: item.pageID)
         report.uploaded.insert(item.pageID)
+        report.revisions[item.pageID] = revision
     }
 
     private func restore(_ item: PageBackupItem, report: inout PageBackupReport) async throws {
@@ -131,7 +168,7 @@ public actor PageBackup {
         guard let data = try await blobs.data(at: item.remotePath) else { return }
         _ = try InkCodec.decodeContent(data)
         try Self.write(data, to: item.fileURL)
-        remember(Self.stamp(of: item.fileURL), for: item.pageID)
+        remember(Self.stamp(of: item.fileURL), revision: item.remoteRevision, for: item.pageID)
         report.changedOnDevice.insert(item.pageID)
     }
 
@@ -148,8 +185,8 @@ public actor PageBackup {
         try await upload(item, report: &report)
     }
 
-    private func remember(_ stamp: String?, for pageID: UUID) {
-        manifest[pageID] = stamp
+    private func remember(_ stamp: String?, revision: String?, for pageID: UUID) {
+        manifest[pageID] = stamp.map { Entry(stamp: $0, revision: revision) }
         if let data = try? JSONEncoder().encode(manifest) {
             try? Self.write(data, to: manifestURL)
         }

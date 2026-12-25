@@ -58,6 +58,11 @@ final class InkEditorModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Neue Striche liegen jetzt in einer Datei und können gesichert werden.
     @ObservationIgnored var onSaved: (@MainActor () -> Void)?
+    /// Für die Live-Übertragung.
+    @ObservationIgnored var onLocalDelta: (@MainActor (UUID, PageDelta) -> Void)?
+    @ObservationIgnored var onLiveStroke: (@MainActor (UUID, Stroke) -> Void)?
+    /// Stand, den die anderen Geräte schon kennen.
+    @ObservationIgnored private var liveBaselines: [UUID: PageContent] = [:]
 
     init() {
         restorePreferences()
@@ -276,7 +281,9 @@ final class InkEditorModel {
         }
         canvas.onRulerChange = { [weak self] changed in self?.setRuler(changed) }
         canvas.ruler = ruler
+        canvas.onLiveStroke = { [weak self] stroke in self?.onLiveStroke?(pageID, stroke) }
         canvas.load(content(for: pageID))
+        liveBaselines[pageID] = canvas.document.content
         if pageID == currentPageID { refreshHistory() }
     }
 
@@ -285,6 +292,19 @@ final class InkEditorModel {
         canvases[pageID]?.deselectElement()
         saveNow()
         canvases[pageID] = nil
+        liveBaselines[pageID] = nil
+    }
+
+    /// Fertige Änderung von einem anderen Gerät. Seiten, die hier nicht offen sind,
+    /// bekommen sie über den normalen Abgleich.
+    func applyRemote(_ delta: PageDelta, pageID: UUID) {
+        guard let canvas = canvases[pageID] else { return }
+        canvas.applyRemote(delta)
+        liveBaselines[pageID] = canvas.document.content
+    }
+
+    func showRemoteLiveStroke(_ stroke: Stroke, pageID: UUID) {
+        canvases[pageID]?.showRemoteLiveStroke(stroke)
     }
 
     func setCurrentPage(index: Int, id: UUID, pane: EditorPane) {
@@ -329,7 +349,13 @@ final class InkEditorModel {
             canUndo = document.canUndo
             canRedo = document.canRedo
         }
-        pending[pageID] = document.content
+        let content = document.content
+        pending[pageID] = content
+        if let onLocalDelta {
+            let delta = PageDelta.diff(from: liveBaselines[pageID] ?? PageContent(), to: content)
+            liveBaselines[pageID] = content
+            if !delta.isEmpty { onLocalDelta(pageID, delta) }
+        }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -360,10 +386,18 @@ final class InkEditorModel {
     func reloadFromDisk(pageID: UUID) {
         guard let canvas = canvases[pageID] else { return }
         let onDisk = fileContent(for: pageID)
-        let merged = PageContent.merged(remote: onDisk, local: canvas.document.content)
-        canvas.load(merged)
-        pending[pageID] = merged.itemCount == onDisk.itemCount ? nil : merged
-        if pending[pageID] != nil { saveNow() }
+        if pending[pageID] == nil {
+            // Hier ist alles gespeichert: Die neue Datei gilt, auch für Radiertes.
+            // Stimmt sie schon (die Live-Übertragung war schneller), bleibt Rückgängig erhalten.
+            if canvas.document.content != onDisk { canvas.load(onDisk) }
+        } else {
+            // Noch nicht Gespeichertes darf nicht verloren gehen.
+            let merged = PageContent.merged(remote: onDisk, local: canvas.document.content)
+            canvas.load(merged)
+            pending[pageID] = merged
+            saveNow()
+        }
+        liveBaselines[pageID] = canvas.document.content
         if pageID == currentPageID { refreshHistory() }
     }
 
@@ -846,6 +880,11 @@ struct NotebookEditorView: View {
             model.onPageFileChanged = { [editor] pageID in editor.reloadFromDisk(pageID: pageID) }
             model.pageFileObserver = notebookID
             model.openTab(notebookID)
+            let live = model.live
+            editor.onLocalDelta = { pageID, delta in live.sendDelta(pageID: pageID, delta: delta) }
+            editor.onLiveStroke = { pageID, stroke in live.sendLiveStroke(pageID: pageID, stroke: stroke) }
+            live.onRemoteDelta = { [editor] pageID, delta in editor.applyRemote(delta, pageID: pageID) }
+            live.onRemoteStroke = { [editor] pageID, stroke in editor.showRemoteLiveStroke(stroke, pageID: pageID) }
             model.ensurePages(for: notebookID)
             if let notebook { model.markOpened(notebook) }
         }
@@ -857,6 +896,12 @@ struct NotebookEditorView: View {
             // Die App kann jederzeit beendet werden: Seite schreiben und sichern.
             if phase != .active { editor.saveNow() }
             if phase == .background { model.syncNow() }
+        }
+        .onChange(of: editor.currentPageID, initial: true) { _, pageID in
+            model.live.updatePosition(notebookID: activeNotebookID, pageID: pageID)
+        }
+        .onChange(of: model.live.followedPosition, initial: true) { _, position in
+            follow(position)
         }
         .onChange(of: secondaryID, initial: true) { _, id in
             guard let id else { return }
@@ -873,9 +918,30 @@ struct NotebookEditorView: View {
             if model.pageFileObserver == notebookID {
                 model.onPageFileChanged = nil
                 model.pageFileObserver = nil
+                model.live.onRemoteDelta = nil
+                model.live.onRemoteStroke = nil
+                model.live.updatePosition(notebookID: nil, pageID: nil)
             }
             model.syncNow()
         }
+    }
+
+    /// Dem anderen Gerät hinterher: anderes Notizbuch öffnen, zur selben Seite blättern.
+    private func follow(_ position: LivePosition?) {
+        guard let position, let target = position.notebookID else { return }
+        guard model.notebook(target) != nil else {
+            model.syncNow() // noch nicht angekommen
+            return
+        }
+        if target != notebookID {
+            onSelectNotebook(target)
+            return
+        }
+        editor.activate(.primary)
+        guard let pageID = position.pageID, pageID != editor.currentPageID else { return }
+        // Seite noch unbekannt: Der Sprung bleibt vorgemerkt, bis sie da ist.
+        if !model.pages(in: notebookID).contains(where: { $0.id == pageID }) { model.syncNow() }
+        jumpTo = pageID
     }
 
     private func addPage(after pageID: UUID?) {
@@ -1051,6 +1117,9 @@ struct ToolDock: View {
     /// Waagerechte Breite, gemerkt für den Moment des Abdockens.
     @State private var freeWidth: CGFloat = 600
     @State private var dragBase: CGSize?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var isCompact: Bool { sizeClass == .compact }
 
     private static let bottomInset: CGFloat = 18
     private static let edgeInset: CGFloat = 12
@@ -1155,9 +1224,9 @@ struct ToolDock: View {
     /// öffnet sich zur anderen Seite, also dorthin, wo Platz ist.
     private func popoverEdge(toolbar: CGSize, in size: CGSize) -> Edge {
         switch editor.toolbarDock {
-        case .left: .leading
-        case .right: .trailing
-        case .free:
+        case .left where !isCompact: .leading
+        case .right where !isCompact: .trailing
+        case .left, .right, .free:
             // `toolbar.height` ist negativ: Abstand vom unteren Rand.
             size.height + toolbar.height - toolbarSize.height / 2 < size.height / 2 ? .top : .bottom
         }
@@ -1167,8 +1236,14 @@ struct ToolDock: View {
     private var bars: some View {
         VStack(spacing: 10) {
             if let element = editor.selectedElement {
-                ElementBar(editor: editor, element: element)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                // Auf dem iPhone ist die Leiste breiter als der Bildschirm.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    ElementBar(editor: editor, element: element)
+                        .padding(.horizontal, 8)
+                }
+                .frame(maxWidth: barsMaxWidth)
+                .fixedSize(horizontal: !isCompact, vertical: true)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if editor.hasSelection {
                 SelectionBar(editor: editor)
@@ -1185,6 +1260,8 @@ struct ToolDock: View {
             }
         }
     }
+
+    private var barsMaxWidth: CGFloat? { isCompact ? .infinity : nil }
 
     private func hint(_ text: String, systemImage: String) -> some View {
         Label(text, systemImage: systemImage)
@@ -1210,6 +1287,8 @@ struct ToolDock: View {
     }
 
     private func toolbarPosition(in size: CGSize) -> CGSize {
+        // Auf dem iPhone ist kein Platz zum Verschieben: immer unten, zum Wischen.
+        if isCompact { return CGSize(width: 0, height: -Self.bottomInset) }
         let offset = editor.toolbarOffset
         switch editor.toolbarDock {
         case .free:
@@ -1225,7 +1304,7 @@ struct ToolDock: View {
     }
 
     private func barsOffset(toolbar: CGSize, in size: CGSize) -> CGSize {
-        guard editor.toolbarDock == .free else {
+        guard isCompact || editor.toolbarDock == .free else {
             return CGSize(width: 0, height: -Self.bottomInset) // unten in der Mitte
         }
         let range = max(0, (size.width - barsSize.width) / 2 - 8)
@@ -1288,13 +1367,33 @@ struct InkToolbar: View {
     @State private var showEraserOptions = false
     @State private var showStickers = false
 
-    private var isVertical: Bool { editor.toolbarDock != .free }
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var isCompact: Bool { sizeClass == .compact }
+    private var isVertical: Bool { editor.toolbarDock != .free && !isCompact }
 
     var body: some View {
         let layout = isVertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
-        layout {
-            grip
+        Group {
+            if isCompact {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) { tools }
+                }
+            } else {
+                layout {
+                    grip
+                    tools
+                }
+            }
+        }
+        .padding(.horizontal, isVertical ? 5 : 10)
+        .padding(.vertical, 5)
+        .esroGlass(in: Capsule())
+        .padding(.horizontal, isCompact ? 8 : 0)
+    }
 
+    @ViewBuilder
+    private var tools: some View {
             toolButton("Stift", selected: editor.isPen) {
                 if editor.isPen { showPenOptions = true } else { editor.selectPen(editor.lastPen) }
             } label: {
@@ -1373,10 +1472,6 @@ struct InkToolbar: View {
             if !isVertical || editor.selectedElement == nil {
                 colorTools
             }
-        }
-        .padding(.horizontal, isVertical ? 5 : 10)
-        .padding(.vertical, 5)
-        .esroGlass(in: Capsule())
     }
 
     @ViewBuilder
@@ -1789,6 +1884,7 @@ struct EditorTopBar: View {
     let canSplit: Bool
     let isSplit: Bool
     let onToggleSplit: () -> Void
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let onAddPage: () -> Void
     let onAddPageAtEnd: () -> Void
     let onDeletePage: () -> Void
@@ -1798,7 +1894,7 @@ struct EditorTopBar: View {
             Button(action: onBack) {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                    Text("Bibliothek")
+                    if !isCompact { Text("Bibliothek") }
                 }
                 .foregroundStyle(Esro.indigo)
                 .padding(.horizontal, 10)
@@ -1822,19 +1918,27 @@ struct EditorTopBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Seitenübersicht")
 
-            NotebookTabStrip(
-                model: model,
-                activeID: notebookID,
-                onSelect: onSelectNotebook,
-                onClose: onCloseNotebook)
+            if isCompact {
+                Spacer(minLength: 4)
+            } else {
+                NotebookTabStrip(
+                    model: model,
+                    activeID: notebookID,
+                    onSelect: onSelectNotebook,
+                    onClose: onCloseNotebook)
 
-            StudyTimerView(timer: StudyTimer.shared)
+                StudyTimerView(timer: StudyTimer.shared)
+            }
+
+            if model.live.hasPeers {
+                LiveButton(model: model)
+            }
 
             barButton("Rückgängig", systemImage: "arrow.uturn.backward") { editor.undo() }
                 .disabled(!editor.canUndo)
             barButton("Wiederholen", systemImage: "arrow.uturn.forward") { editor.redo() }
                 .disabled(!editor.canRedo)
-            if let currentPage, canDeletePage {
+            if !isCompact, let currentPage, canDeletePage {
                 barButton(
                     currentPage.isBookmarked ? "Lesezeichen entfernen" : "Lesezeichen setzen",
                     systemImage: currentPage.isBookmarked ? "bookmark.fill" : "bookmark"
@@ -1843,7 +1947,9 @@ struct EditorTopBar: View {
                 }
                 .foregroundStyle(currentPage.isBookmarked ? Esro.indigo : Color.primary)
             }
-            barButton("Neue Seite", systemImage: "plus", action: onAddPage)
+            if !isCompact {
+                barButton("Neue Seite", systemImage: "plus", action: onAddPage)
+            }
             if canSplit {
                 barButton(
                     isSplit ? "Zweite Hälfte schließen" : "Seite an Seite",
@@ -1856,6 +1962,11 @@ struct EditorTopBar: View {
                 Button("Neue Seite am Ende", systemImage: "plus.rectangle.on.rectangle", action: onAddPageAtEnd)
                 Button("Seitenübersicht", systemImage: "square.grid.2x2", action: onShowPages)
                 Button("Inhalt und Lesezeichen", systemImage: "list.bullet", action: onShowIndex)
+                if isCompact, let currentPage, canDeletePage {
+                    Button(currentPage.isBookmarked ? "Lesezeichen entfernen" : "Lesezeichen setzen", systemImage: "bookmark") {
+                        onToggleBookmark(currentPage)
+                    }
+                }
                 if let currentPage, canDeletePage {
                     Button("Kapitel benennen …", systemImage: "textformat") { onNameSection(currentPage) }
                 }
@@ -1873,6 +1984,8 @@ struct EditorTopBar: View {
         .padding(.vertical, 6)
         .esroGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
+
+    private var isCompact: Bool { sizeClass == .compact }
 
     private func barButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

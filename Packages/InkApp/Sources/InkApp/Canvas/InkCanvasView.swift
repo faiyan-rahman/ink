@@ -67,6 +67,8 @@ final class InkCanvasView: UIView {
     var onRulerChange: (@MainActor (Ruler) -> Void)?
     /// Die Seite wurde berührt: Bei „Seite an Seite“ wird ihre Hälfte die aktive.
     var onActivate: (@MainActor () -> Void)?
+    /// Der entstehende Strich, gedrosselt, für andere Geräte.
+    var onLiveStroke: (@MainActor (Stroke) -> Void)?
 
     private(set) var document = InkDocument()
     private var pathCache: [UUID: CGPath] = [:]
@@ -115,6 +117,11 @@ final class InkCanvasView: UIView {
     private var laserTrail: [(point: CGPoint, time: CFTimeInterval)] = []
     private var laserLink: CADisplayLink?
 
+    // Live
+    private let remoteLiveLayer = CAShapeLayer()
+    private var lastLiveSend: TimeInterval = 0
+    private var remoteLiveGeneration = 0
+
     // Lineal
     private var rulerView: PageRulerView?
     /// Der Strich läuft an dieser Kante entlang (siehe `Ruler.snapEdge`).
@@ -150,6 +157,7 @@ final class InkCanvasView: UIView {
         laserLayer.shadowRadius = 6
         laserLayer.shadowOffset = .zero
         layer.addSublayer(laserLayer)
+        layer.addSublayer(remoteLiveLayer)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(imageArrived), name: .pageImageArrived, object: nil)
@@ -195,7 +203,7 @@ final class InkCanvasView: UIView {
         guard abs(contentScaleFactor - scale) > 0.01 else { return }
         zoomHint = max(zoom, 0.3)
         contentScaleFactor = scale
-        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer, laserLayer] {
+        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer, laserLayer, remoteLiveLayer] {
             sub.contentsScale = scale
         }
         elementOverlay?.contentScaleFactor = scale
@@ -694,6 +702,62 @@ final class InkCanvasView: UIView {
         liveLayer.path = InkRenderer.path(for: stroke)
         liveLayer.fillColor = InkRenderer.cgColor(penColor, opacity: style.opacity)
         liveLayer.compositingFilter = style.multiplies ? "multiplyBlendMode" : nil
+        CATransaction.commit()
+
+        let now = CACurrentMediaTime()
+        if let onLiveStroke, now - lastLiveSend > 0.12 {
+            lastLiveSend = now
+            onLiveStroke(stroke)
+        }
+    }
+
+    // MARK: Live (Änderungen von einem anderen Gerät)
+
+    /// Fertige Änderung übernehmen. Sie wird nicht gespeichert: Die verlässliche
+    /// Fassung kommt über das Backup des anderen Geräts.
+    func applyRemote(_ delta: PageDelta) {
+        clearRemoteLiveStroke()
+        let updated = delta.applied(to: document.content)
+        document.mutate { $0 = updated.strokes }
+        document.mutateElements { $0 = updated.elements }
+        for stroke in delta.upsertedStrokes { pathCache[stroke.id] = nil }
+        for id in delta.removedStrokes { pathCache[id] = nil }
+        if let id = selectedElementID {
+            if let element = findElement(id) {
+                elementOverlay?.update(element)
+            } else {
+                elementOverlay?.removeFromSuperview()
+                elementOverlay = nil
+                selectedElementID = nil
+                isNewElement = false
+                onElementChange?(nil)
+            }
+        }
+        setNeedsDisplay()
+    }
+
+    /// Strich zeigen, der auf dem anderen Gerät gerade entsteht.
+    func showRemoteLiveStroke(_ stroke: Stroke) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        remoteLiveLayer.path = InkRenderer.path(for: stroke)
+        remoteLiveLayer.fillColor = InkRenderer.cgColor(stroke.color, opacity: stroke.pen.style.opacity)
+        CATransaction.commit()
+        // Bricht die Verbindung ab, darf der halbe Strich nicht stehen bleiben.
+        remoteLiveGeneration += 1
+        let generation = remoteLiveGeneration
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.remoteLiveGeneration == generation else { return }
+            self.clearRemoteLiveStroke()
+        }
+    }
+
+    private func clearRemoteLiveStroke() {
+        remoteLiveGeneration += 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        remoteLiveLayer.path = nil
         CATransaction.commit()
     }
 

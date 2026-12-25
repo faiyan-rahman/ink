@@ -51,6 +51,8 @@ final class LibraryModel {
     private(set) var importError: String?
 
     let userID: UUID
+    /// Live-Verbindung zu den anderen eigenen Geräten.
+    let live: LiveSession
 
     private let folderStore: FileSyncStore<Folder>
     private let notebookStore: FileSyncStore<Notebook>
@@ -71,6 +73,7 @@ final class LibraryModel {
 
     init(backend: Backend, userID: UUID) {
         self.userID = userID
+        live = LiveSession(backend: backend, userID: userID)
         // Eine Datei pro Benutzer und Tabelle – so mischen sich Accounts nie.
         let directory = URL.applicationSupportDirectory
             .appending(path: "Sync")
@@ -108,6 +111,8 @@ final class LibraryModel {
     /// Lokalen Stand anzeigen, dann einmal synchronisieren.
     func start() async {
         guard observers.isEmpty else { return }
+        live.onNeedsSync = { [weak self] in self?.requestSync() }
+        live.resume()
         stickers = await images.stickers
         observers.append(Task { [weak self, folderStore] in
             for await entries in folderStore.observe() {
@@ -125,6 +130,19 @@ final class LibraryModel {
             }
         })
         await scheduler?.syncNow()
+    }
+
+    /// Wie `syncNow`, fasst aber mehrere Anstöße kurz hintereinander zusammen.
+    func requestSync() {
+        Task { await scheduler?.request() }
+    }
+
+    /// Text für die Geräteliste, z. B. „schreibt in Mathe“.
+    func describe(_ position: LivePosition) -> String {
+        guard let id = position.notebookID else { return "In der Bibliothek" }
+        guard let notebook = notebook(id) else { return "In einem neuen Notizbuch" }
+        let title = notebook.title.isEmpty ? "Ohne Titel" : notebook.title
+        return (position.isWriting ? "Schreibt in " : "Liest ") + title
     }
 
     func syncNow() {
@@ -499,12 +517,14 @@ final class LibraryModel {
 
     private func runSync() async {
         syncState = .syncing
+        var pushed = 0
         do {
             // Reihenfolge wichtig: Ordner ← Notizbücher ← Seiten.
             let folderReport = try await folderEngine.sync()
             let notebookReport = try await notebookEngine.sync()
             let pdfReport = try await pdfRecordEngine.sync()
             let pageReport = try await pageEngine.sync() // Seiten verweisen auf Notizbücher und PDFs
+            pushed = folderReport.pushed + notebookReport.pushed + pdfReport.pushed + pageReport.pushed
             let failures = Array(folderReport.failures.values) + Array(notebookReport.failures.values)
                 + Array(pdfReport.failures.values) + Array(pageReport.failures.values)
             lastSyncError = failures.first
@@ -513,12 +533,15 @@ final class LibraryModel {
             lastSyncError = error.localizedDescription
             syncState = .offline
         }
-        await runBackup() // auch offline: Fehler zeigen und später erneut versuchen
+        let uploaded = await runBackup() // auch offline: Fehler zeigen und später erneut versuchen
+        // Die anderen Geräte holen sich das Neue sofort statt beim nächsten Öffnen.
+        if pushed > 0 || uploaded { live.sendChanged() }
     }
 
     /// Handschrift sichern oder zurückholen. Liest die Seiten direkt aus dem
     /// Speicher, damit gerade empfangene Seiten (nach Neuinstallation) dabei sind.
-    private func runBackup() async {
+    /// Ergebnis: Etwas Neues liegt jetzt in der Cloud.
+    private func runBackup() async -> Bool {
         moveLegacyPages()
         let stored = await pageStore.allEntries().map(\.record).filter { !$0.isDeleted }
         let items = stored.map { page in
@@ -528,9 +551,11 @@ final class LibraryModel {
         }
         let report = await backup.run(items)
 
-        for page in stored where page.drawingPath == nil && report.uploaded.contains(page.id) {
+        for page in stored {
+            guard let revision = report.revisions[page.id] else { continue }
             var updated = page
             updated.drawingPath = page.defaultDrawingPath.path
+            updated.drawingRevision = revision
             updated.touch()
             save(updated, in: pageStore)
         }
@@ -554,6 +579,7 @@ final class LibraryModel {
         lastBackupError = report.failures.values.first ?? imageReport.failures.values.first
             ?? pdfFileReport.failures.values.first ?? libraryError
         if backupWaitingPages == 0, libraryError == nil { lastBackupDate = Date() }
+        return !report.uploaded.isEmpty || imageReport.uploaded > 0 || pdfFileReport.uploaded > 0
     }
 
     /// Notizbücher aus der Zeit vor den Seiten: Ihre Striche liegen in einer
