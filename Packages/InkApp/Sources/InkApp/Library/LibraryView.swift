@@ -1,0 +1,223 @@
+import InkCore
+import InkSync
+import SwiftUI
+
+/// Startbildschirm nach dem Login: Bibliothek mit Planeten und Notizbüchern.
+struct LibraryView: View {
+    let session: AppSession
+    let userID: UUID
+    let email: String?
+
+    @State private var model: LibraryModel?
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            if let model {
+                LibraryShell(model: model, session: session, email: email)
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            if model == nil {
+                let created = LibraryModel(backend: session.backend, userID: userID)
+                model = created
+                await created.start()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // App kommt wieder nach vorne → gleich synchronisieren.
+            if phase == .active { model?.syncNow() }
+        }
+    }
+}
+
+enum LibrarySelection: Hashable {
+    case all, recent, trash
+    case folder(UUID)
+}
+
+enum LibrarySheet: Identifiable, Hashable {
+    case newFolder(parentID: UUID?)
+    case newNotebook(folderID: UUID?)
+    case account
+
+    var id: Self { self }
+}
+
+struct NotebookRoute: Hashable {
+    let id: UUID
+}
+
+/// Seitenleiste links, Inhalt rechts (iPad). Auf dem iPhone automatisch gestapelt.
+struct LibraryShell: View {
+    let model: LibraryModel
+    let session: AppSession
+    let email: String?
+
+    @State private var selection: LibrarySelection? = .all
+    @State private var path = NavigationPath()
+    @State private var sheet: LibrarySheet?
+    @Namespace private var zoom
+
+    var body: some View {
+        NavigationSplitView {
+            LibrarySidebar(
+                model: model,
+                selection: $selection,
+                onNewPlanet: { sheet = .newFolder(parentID: nil) },
+                onAccount: { sheet = .account }
+            )
+        } detail: {
+            NavigationStack(path: $path) {
+                LibraryGrid(
+                    model: model,
+                    selection: selection ?? .all,
+                    zoom: zoom,
+                    onSelect: { selection = $0 },
+                    onNew: { sheet = $0 }
+                )
+                .navigationDestination(for: NotebookRoute.self) { route in
+                    NotebookPlaceholderView(model: model, notebookID: route.id)
+                        .zoomDestination(id: route.id, in: zoom)
+                }
+            }
+        }
+        .tint(Esro.indigo)
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .newFolder(let parentID):
+                NewFolderSheet(model: model, parentID: parentID)
+            case .newNotebook(let folderID):
+                NewNotebookSheet(model: model, initialFolderID: folderID)
+            case .account:
+                AccountSheet(session: session, model: model, email: email)
+            }
+        }
+        .onChange(of: selection) { _, _ in
+            path = NavigationPath()
+        }
+    }
+}
+
+// MARK: - Seitenleiste
+
+struct LibrarySidebar: View {
+    let model: LibraryModel
+    @Binding var selection: LibrarySelection?
+    let onNewPlanet: () -> Void
+    let onAccount: () -> Void
+
+    var body: some View {
+        List(selection: $selection) {
+            Section("Bibliothek") {
+                SidebarRow(title: "Alle Notizbücher", systemImage: "books.vertical", count: model.notebooks.count)
+                    .tag(LibrarySelection.all)
+                SidebarRow(title: "Zuletzt geöffnet", systemImage: "clock", count: nil)
+                    .tag(LibrarySelection.recent)
+            }
+            Section("Planeten") {
+                ForEach(model.planets) { planet in
+                    PlanetRow(folder: planet, count: model.notebookCount(inPlanet: planet.id), isMoon: false)
+                        .tag(LibrarySelection.folder(planet.id))
+                    ForEach(model.moons(of: planet.id)) { moon in
+                        PlanetRow(folder: moon, count: model.notebooks(in: moon.id).count, isMoon: true)
+                            .tag(LibrarySelection.folder(moon.id))
+                    }
+                }
+                Button(action: onNewPlanet) {
+                    Label("Neuer Planet", systemImage: "plus.circle")
+                }
+            }
+            Section {
+                SidebarRow(title: "Papierkorb", systemImage: "trash", count: nil)
+                    .tag(LibrarySelection.trash)
+            }
+        }
+        .navigationTitle("EsroNote")
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 10) {
+                Button { model.syncNow() } label: {
+                    SyncPill(state: model.syncState)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Button(action: onAccount) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Konto")
+            }
+            .padding(12)
+            .esroGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+private struct SidebarRow: View {
+    let title: String
+    let systemImage: String
+    let count: Int?
+
+    var body: some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+            Spacer()
+            if let count {
+                Text("\(count)").foregroundStyle(.secondary).font(.subheadline)
+            }
+        }
+    }
+}
+
+private struct PlanetRow: View {
+    let folder: Folder
+    let count: Int
+    let isMoon: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            PlanetView(kind: PlanetKind.of(folder), animated: false)
+                .frame(width: isMoon ? 18 : 26, height: isMoon ? 18 : 26)
+                .frame(width: 28)
+            Text(folder.name).lineLimit(1)
+            Spacer()
+            Text("\(count)").foregroundStyle(.secondary).font(.subheadline)
+        }
+        .padding(.leading, isMoon ? 16 : 0)
+    }
+}
+
+/// Sync-Status: kreisender Satellit beim Synchronisieren.
+struct SyncPill: View {
+    let state: LibraryModel.SyncState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            OrbitIcon(spinning: state == .syncing, warning: state == .offline)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.title).font(.footnote.weight(.semibold))
+                subtitle.font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var subtitle: some View {
+        switch state {
+        case .idle(let date?):
+            Text(date, format: .relative(presentation: .named))
+        case .idle(nil):
+            Text("bereit")
+        case .syncing:
+            Text("einen Moment")
+        case .offline:
+            Text("Änderungen warten")
+        }
+    }
+}

@@ -2,7 +2,7 @@ import InkApp
 import SwiftUI
 
 @main
-struct InkDevApp: App {
+struct EsroNoteApp: App {
     var body: some Scene {
         WindowGroup {
             // Sign in with Apple erst einschalten, wenn die Hülle mit dem

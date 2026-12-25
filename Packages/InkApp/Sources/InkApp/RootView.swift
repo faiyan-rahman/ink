@@ -79,7 +79,7 @@ private struct SignedInSwitch: View {
             case .signedOut, .awaitingEmailConfirmation:
                 LoginView(auth: session.auth, appleSignInEnabled: options.appleSignInEnabled)
             case .signedIn(let userID, let email):
-                DevHomeView(session: session, userID: userID, email: email)
+                LibraryView(session: session, userID: userID, email: email)
             }
         }
         .task { session.auth.start() }

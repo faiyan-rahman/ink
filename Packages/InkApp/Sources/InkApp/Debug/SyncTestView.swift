@@ -91,7 +91,7 @@ final class SyncTestModel {
         let url = URL.applicationSupportDirectory
             .appending(path: "Sync")
             .appending(path: userID.lowercasedString)
-            .appending(path: "folders.json")
+            .appending(path: "synctest-folders.json")
         store = FileSyncStore<Folder>(fileURL: url)
         engine = SyncEngine(store: store, remote: SupabaseRemoteTable<Folder>(backend: backend))
         scheduler = SyncScheduler { [weak self] in

@@ -5,13 +5,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "InkDev",
+    name: "EsroNote",
     platforms: [
         .iOS(.v17),
         .macOS(.v14), // muss zu den Abhängigkeiten passen (siehe InkApp/Package.swift)
     ],
     products: [
-        .library(name: "InkDev", targets: ["InkDev"]),
+        .library(name: "EsroNote", targets: ["EsroNote"]),
     ],
     dependencies: [
         // Lokale Abhängigkeit: Änderungen in InkApp landen beim nächsten
@@ -20,7 +20,7 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "InkDev",
+            name: "EsroNote",
             dependencies: [
                 .product(name: "InkApp", package: "InkApp"),
             ]
