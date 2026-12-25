@@ -177,7 +177,7 @@ struct MissionSetupSheet: View {
     @State private var minutes = 25
     @Environment(\.dismiss) private var dismiss
 
-    private static let durations = [2, 15, 25, 45, 60]
+    private static let durations = [2, 5, 15, 25, 45, 60]
 
     var body: some View {
         NavigationStack {
@@ -212,13 +212,13 @@ struct MissionSetupSheet: View {
                         }
                     }
                     VStack(alignment: .leading, spacing: 10) {
-                        SectionTitle(text: "WIE LANGE?")
+                        SectionTitle(text: "WIE VIELE MINUTEN?")
                         HStack(spacing: 8) {
                             ForEach(Self.durations, id: \.self) { value in
                                 Button {
                                     minutes = value
                                 } label: {
-                                    Text("\(value) Min")
+                                    Text("\(value)")
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity, minHeight: 44)
                                         .background(

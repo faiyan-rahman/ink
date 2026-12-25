@@ -37,6 +37,10 @@ public struct RootView: View {
                 ProgressView()
             }
         }
+        // Schon hier, denn beim Kaltstart gibt es die Bibliothek noch nicht.
+        .onOpenURL { url in
+            if PauseRequest.isPauseURL(url) { PauseRequest.shared.isPending = true }
+        }
         .task {
             guard session == nil, configError == nil else { return }
             do {

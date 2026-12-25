@@ -22,6 +22,8 @@ struct RewardTests {
     func catalog() {
         #expect(Set(Artifact.all.map(\.id)).count == Artifact.all.count)
         #expect(Set(Artifact.all.map(\.gem)).count == Artifact.all.count)
+        #expect(Artifact.all.allSatisfy { !$0.fact.isEmpty })
+        #expect(Artifact.all.last?.rarity == .legendary)
     }
 
     @Test("Eine Lernwoche braucht drei Lerntage in derselben Woche")

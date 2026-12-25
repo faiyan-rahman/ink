@@ -5,18 +5,22 @@ import SwiftUI
 import UIKit
 
 /// Lädt die fertig gerechneten Edelsteine aus den Ressourcen der App.
+/// Jeder Stein hat mehrere Lichtzustände, aus denen das Schimmern entsteht.
 actor ArtifactImages {
     static let shared = ArtifactImages()
 
-    private var memory: [String: UIImage] = [:]
+    private var memory: [String: [UIImage]] = [:]
 
-    func image(for artifact: Artifact) -> UIImage? {
+    func frames(for artifact: Artifact) -> [UIImage] {
         if let cached = memory[artifact.id] { return cached }
-        guard let url = SpaceArt.url("gem-" + artifact.gem, "png"),
-              let image = UIImage(contentsOfFile: url.path)
-        else { return nil }
-        memory[artifact.id] = image
-        return image
+        let frames = (0..<GemArt.frameCount).compactMap { GemArt.load(artifact.gem, frame: $0) }
+        memory[artifact.id] = frames
+        return frames
+    }
+
+    /// Beim Verlassen der Vitrine den Speicher wieder freigeben.
+    func purge() {
+        memory.removeAll()
     }
 }
 
@@ -41,7 +45,7 @@ enum ShelfEntry: Identifiable {
 
     var title: String {
         switch self {
-        case .artifact(let artifact, let earned): earned ? artifact.name : "Noch verborgen"
+        case .artifact(let artifact, let earned): earned ? artifact.name : artifact.requirement
         case .figure(let item, let owned): owned ? item.title : "Noch verborgen"
         }
     }
@@ -107,7 +111,14 @@ struct VitrineView: View {
         .fullScreenCover(item: $inspectedCard) { card in
             CardInspector(model: model, card: card)
         }
-        .onAppear { study.assignMissingNumbers() }
+        .onAppear {
+            study.assignMissingNumbers()
+            TiltSensor.shared.retain()
+        }
+        .onDisappear {
+            TiltSensor.shared.release()
+            Task { await ArtifactImages.shared.purge() }
+        }
         .alert("\(unpublishedOwn.count) Bilder für alle freigeben?", isPresented: $confirmPublish) {
             Button("Freigeben") { study.publish(unpublishedOwn) }
             Button("Abbrechen", role: .cancel) {}
@@ -373,7 +384,23 @@ struct ShelfItem: View {
     let reflection: CGFloat
     let caption: CGFloat
 
-    @State private var image: UIImage?
+    @State private var frames: [UIImage] = []
+
+    private var artifact: Artifact? {
+        if case .artifact(let artifact, _) = entry { return artifact }
+        return nil
+    }
+
+    /// Verdient, aber noch nicht aufgeschlagen: Dann steht hier ein rauer Felsen.
+    private var isSealed: Bool {
+        guard let artifact, entry.isUnlocked else { return false }
+        return !GemLedger.shared.isOpened(artifact.id)
+    }
+
+    private var shown: [UIImage] {
+        if isSealed, let geode = GemArt.geode { return [geode] }
+        return frames
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -382,8 +409,8 @@ struct ShelfItem: View {
                 RadialGradient(
                     colors: [Color(red: 1, green: 0.94, blue: 0.86).opacity(entry.isUnlocked ? 0.12 : 0.03), .clear],
                     center: .center, startRadius: 4, endRadius: 130)
-                if let image {
-                    figure(image)
+                if let first = shown.first {
+                    figure(first)
                 } else {
                     ProgressView().tint(.white.opacity(0.4)).padding(.bottom, 40)
                 }
@@ -391,9 +418,9 @@ struct ShelfItem: View {
             .aspectRatio(0.78, contentMode: .fit)
 
             ZStack(alignment: .top) {
-                if let image, entry.isUnlocked {
+                if let first = shown.first, entry.isUnlocked {
                     // Spiegelung im Glasboden
-                    Image(uiImage: image)
+                    Image(uiImage: first)
                         .resizable()
                         .scaledToFit()
                         .scaleEffect(x: 1, y: -1)
@@ -407,40 +434,39 @@ struct ShelfItem: View {
             }
             .frame(height: reflection)
 
-            Text(entry.title)
+            Text(isSealed ? "Neuer Fund" : entry.title)
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(entry.isUnlocked ? 0.8 : 0.35))
+                .foregroundStyle(isSealed ? Esro.visor : .white.opacity(entry.isUnlocked ? 0.8 : 0.4))
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(height: caption, alignment: .top)
                 .padding(.horizontal, 4)
         }
         .task(id: entry.id) {
-            image = await load()
+            frames = await load()
         }
     }
 
-    /// Verdient: leuchtend. Noch nicht: nur ein dunkler Umriss, der neugierig macht.
+    /// Verdient: lebendig. Noch nicht: nur ein dunkler Umriss, der neugierig macht.
     @ViewBuilder
     private func figure(_ image: UIImage) -> some View {
         ZStack(alignment: .bottom) {
-            if entry.isUnlocked {
+            if isSealed {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .blur(radius: 20)
-                    .opacity(0.7)
+                    .padding(.horizontal, 8)
+                    .modifier(SealedPulse())
+            } else if entry.isUnlocked {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .blur(radius: 22)
+                    .opacity(0.4)
                     .blendMode(.plusLighter)
                     .padding(.horizontal, 8)
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
+                ShimmerGem(frames: shown, seed: artifact?.goal ?? 0)
                     .padding(.horizontal, 8)
-                    .overlay {
-                        if case .artifact(let artifact, _) = entry {
-                            GemGlint(seed: artifact.goal &+ artifact.gem.count)
-                                .padding(.horizontal, 8)
-                        }
-                    }
             } else {
                 Image(uiImage: image)
                     .resizable()
@@ -458,13 +484,13 @@ struct ShelfItem: View {
         }
     }
 
-    private func load() async -> UIImage? {
+    private func load() async -> [UIImage] {
         switch entry {
         case .artifact(let artifact, _):
-            // Noch nicht verdient: Das Bild wird nur als dunkler Umriss gezeigt.
-            return await ArtifactImages.shared.image(for: artifact)
+            return await ArtifactImages.shared.frames(for: artifact)
         case .figure(let item, _):
-            return await model.loadedImage(item.imageID)
+            if let image = await model.loadedImage(item.imageID) { return [image] }
+            return []
         }
     }
 }
@@ -496,52 +522,74 @@ struct ArtifactInspector: View {
     let model: LibraryModel
     let entry: ShelfEntry
 
-    @State private var image: UIImage?
+    @State private var frames: [UIImage] = []
     @State private var tilt = CGSize.zero
     @State private var shareImage: UIImage?
-    @Environment(\.dismiss) private var dismiss
+    
+    private var artifact: Artifact? {
+        if case .artifact(let artifact, _) = entry { return artifact }
+        return nil
+    }
+
+    private var isSealed: Bool {
+        guard let artifact else { return false }
+        return !GemLedger.shared.isOpened(artifact.id)
+    }
 
     private var subtitle: String {
         switch entry {
-        case .artifact(let artifact, _): artifact.requirement
+        case .artifact(let artifact, _): artifact.rarity.name + " · " + artifact.requirement
         case .figure: "Aus einem Kartenpäckchen"
         }
     }
 
     var body: some View {
-        InspectorFrame(title: entry.title, subtitle: subtitle, shareImage: shareImage) {
-            ZStack {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .blur(radius: 50)
-                        .opacity(0.75)
-                        .blendMode(.plusLighter)
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .overlay {
-                            if case .artifact(let artifact, _) = entry {
-                                GemGlint(seed: artifact.goal)
-                            }
-                        }
-                        .modifier(TiltModifier(tilt: $tilt))
+        InspectorFrame(
+            title: isSealed ? "Ein neuer Fund" : entry.title,
+            subtitle: isSealed ? "Was steckt wohl darin?" : subtitle,
+            shareImage: isSealed ? nil : shareImage,
+            detail: isSealed ? nil : artifact?.fact
+        ) {
+            Group {
+                if let artifact, isSealed {
+                    GeodeStage(frames: frames) { GemLedger.shared.open(artifact.id) }
                 } else {
-                    ProgressView().tint(.white)
+                    gem
                 }
             }
-            .padding(40)
+            .padding(30)
         }
         .task {
             switch entry {
             case .artifact(let artifact, _):
-                image = await ArtifactImages.shared.image(for: artifact)
+                frames = await ArtifactImages.shared.frames(for: artifact)
             case .figure(let item, _):
-                image = await model.loadedImage(item.imageID)
+                if let image = await model.loadedImage(item.imageID) { frames = [image] }
             }
-            if let image {
-                shareImage = ShareCard.render(image: image, title: entry.title, subtitle: subtitle)
+            if let first = frames.first {
+                shareImage = ShareCard.render(image: first, title: entry.title, subtitle: subtitle)
+            }
+        }
+        .onAppear { TiltSensor.shared.retain() }
+        .onDisappear { TiltSensor.shared.release() }
+    }
+
+    private var gem: some View {
+        ZStack {
+            if let first = frames.first {
+                Image(uiImage: first)
+                    .resizable()
+                    .scaledToFit()
+                    .blur(radius: 50)
+                    .opacity(0.55)
+                    .blendMode(.plusLighter)
+                ShimmerGem(
+                    frames: frames,
+                    seed: artifact?.goal ?? 0,
+                    scrub: Double(tilt.width) * 1.4 + Double(tilt.height) * 0.9)
+                    .modifier(TiltModifier(tilt: $tilt))
+            } else {
+                ProgressView().tint(.white)
             }
         }
     }
@@ -573,6 +621,7 @@ struct InspectorFrame<Content: View>: View {
     let title: String
     let subtitle: String
     let shareImage: UIImage?
+    var detail: String? = nil
     @ViewBuilder let content: () -> Content
 
     @Environment(\.dismiss) private var dismiss
@@ -608,6 +657,15 @@ struct InspectorFrame<Content: View>: View {
                     Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.6))
+                    if let detail {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.82))
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 6)
+                            .frame(maxWidth: 460)
+                            .padding(.horizontal, 24)
+                    }
                 }
                 .padding(.bottom, 24)
             }

@@ -137,6 +137,12 @@ struct LibraryShell: View {
         }
         .tint(Esro.indigo)
         .modifier(MissionOverlay(study: model.study))
+        .fullScreenCover(isPresented: Binding(
+            get: { PauseRequest.shared.isPending && phoneNotebook == nil },
+            set: { PauseRequest.shared.isPending = $0 }
+        )) {
+            PauseView(study: model.study)
+        }
         .task {
             let study = model.study
             MissionControl.shared.connect { study.recordMission($0) }
@@ -144,12 +150,24 @@ struct LibraryShell: View {
         .fullScreenCover(item: $phoneNotebook) { route in
             NotebookWorkspace(model: model, notebookID: route.id, onLeave: { leaveNotebook() })
                 .modifier(MissionOverlay(study: model.study))
+                .fullScreenCover(isPresented: Binding(
+                    get: { PauseRequest.shared.isPending },
+                    set: { PauseRequest.shared.isPending = $0 }
+                )) {
+                    PauseView(study: model.study)
+                }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: ImportableTypes.all, allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { importFiles(urls) }
         }
         // „Öffnen in EsroNote“ aus der Dateien-App, Safari oder Mail.
-        .onOpenURL { url in importFiles([url]) }
+        .onOpenURL { url in
+            if PauseRequest.isPauseURL(url) {
+                PauseRequest.shared.isPending = true
+            } else {
+                importFiles([url])
+            }
+        }
         // Anderes Gerät schreibt: in der Bibliothek zum Mitlesen anbieten.
         .overlay(alignment: .bottom) {
             if !isNotebookOpen, model.live.followedID == nil {

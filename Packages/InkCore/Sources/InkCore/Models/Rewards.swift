@@ -236,8 +236,12 @@ public struct Artifact: Identifiable, Equatable, Sendable {
     public let name: String
     public let metric: Metric
     public let goal: Int
-    /// Name des fertig gerechneten Bildes (`gem-<name>.png` in den Ressourcen der App).
+    /// Name des fertig gerechneten Bildes (`gem-<name>-<Lichtzustand>.webp` in den Ressourcen der App).
     public let gem: String
+    /// Wie kostbar der Stein ist.
+    public let rarity: CardRarity
+    /// Ein kleines Stück Wissen für die Ansicht.
+    public let fact: String
 
     public func progress(in stats: RewardStats) -> Int {
         switch metric {
@@ -264,22 +268,54 @@ public struct Artifact: Identifiable, Equatable, Sendable {
 
     /// Alle Edelsteine. IDs nie ändern: Sie entscheiden, was schon verdient ist.
     public static let all: [Artifact] = [
-        Artifact(id: "week-1", name: "Citrin", metric: .studyWeeks, goal: 1, gem: "citrin"),
-        Artifact(id: "perfect-1", name: "Amethyst", metric: .perfectDays, goal: 1, gem: "amethyst"),
-        Artifact(id: "streak-3", name: "Granat", metric: .streak, goal: 3, gem: "granat"),
-        Artifact(id: "reviews-50", name: "Tigerauge", metric: .reviews, goal: 50, gem: "tigerauge"),
-        Artifact(id: "streak-7", name: "Malachit", metric: .streak, goal: 7, gem: "malachit"),
-        Artifact(id: "perfect-7", name: "Aquamarin", metric: .perfectDays, goal: 7, gem: "aquamarin"),
-        Artifact(id: "week-4", name: "Imperial-Topas", metric: .studyWeeks, goal: 4, gem: "topas"),
-        Artifact(id: "streak-14", name: "Morganit", metric: .streak, goal: 14, gem: "morganit"),
-        Artifact(id: "reviews-500", name: "Labradorit", metric: .reviews, goal: 500, gem: "labradorit"),
-        Artifact(id: "perfect-30", name: "Smaragd", metric: .perfectDays, goal: 30, gem: "smaragd"),
-        Artifact(id: "week-12", name: "Saphir", metric: .studyWeeks, goal: 12, gem: "saphir"),
-        Artifact(id: "streak-30", name: "Rubin", metric: .streak, goal: 30, gem: "rubin"),
-        Artifact(id: "reviews-5000", name: "Paraíba-Turmalin", metric: .reviews, goal: 5000, gem: "paraiba"),
-        Artifact(id: "perfect-100", name: "Sternrubin", metric: .perfectDays, goal: 100, gem: "sternrubin"),
-        Artifact(id: "streak-100", name: "Schwarzer Opal", metric: .streak, goal: 100, gem: "schwarzopal"),
-        Artifact(id: "week-52", name: "Diamant", metric: .studyWeeks, goal: 52, gem: "diamant"),
+        Artifact(
+            id: "week-1", name: "Citrin", metric: .studyWeeks, goal: 1, gem: "citrin", rarity: .common,
+            fact: "Natürlicher Citrin ist selten. Das meiste im Handel ist erhitzter Amethyst."),
+        Artifact(
+            id: "perfect-1", name: "Amethyst", metric: .perfectDays, goal: 1, gem: "amethyst", rarity: .common,
+            fact: "Der Name kommt aus dem Griechischen und heißt „nicht betrunken“."),
+        Artifact(
+            id: "streak-3", name: "Mondstein", metric: .streak, goal: 3, gem: "mondstein", rarity: .common,
+            fact: "Licht streut zwischen hauchdünnen Schichten. So entsteht der blaue Schleier."),
+        Artifact(
+            id: "reviews-50", name: "Tigerauge", metric: .reviews, goal: 50, gem: "tigerauge", rarity: .common,
+            fact: "Feine Fasern werfen ein Lichtband, das beim Kippen wandert."),
+        Artifact(
+            id: "streak-7", name: "Malachit", metric: .streak, goal: 7, gem: "malachit", rarity: .rare,
+            fact: "Jedes Band ist eine Schicht, die kupferhaltiges Wasser abgesetzt hat."),
+        Artifact(
+            id: "perfect-7", name: "Morganit", metric: .perfectDays, goal: 7, gem: "morganit", rarity: .rare,
+            fact: "Der rosa Verwandte des Smaragds, benannt nach J. P. Morgan."),
+        Artifact(
+            id: "week-4", name: "Labradorit", metric: .studyWeeks, goal: 4, gem: "labradorit", rarity: .rare,
+            fact: "Benannt nach der Halbinsel Labrador. Sein Schiller zeigt sich nur aus dem richtigen Winkel."),
+        Artifact(
+            id: "streak-14", name: "Feueropal", metric: .streak, goal: 14, gem: "feueropal", rarity: .rare,
+            fact: "Kommt vor allem aus Mexiko und leuchtet auch ohne Farbenspiel orange."),
+        Artifact(
+            id: "reviews-500", name: "Sternrubin", metric: .reviews, goal: 500, gem: "sternrubin", rarity: .epic,
+            fact: "Feine Nadeln im Stein formen den sechsstrahligen Stern."),
+        Artifact(
+            id: "perfect-30", name: "Smaragd", metric: .perfectDays, goal: 30, gem: "smaragd", rarity: .epic,
+            fact: "Fast jeder hat Einschlüsse. Man nennt sie „Jardin“, französisch für Garten."),
+        Artifact(
+            id: "week-12", name: "Saphir", metric: .studyWeeks, goal: 12, gem: "saphir", rarity: .epic,
+            fact: "Derselbe Stoff wie Rubin: Korund. Nur die Spurenelemente sind andere."),
+        Artifact(
+            id: "streak-30", name: "Rubin", metric: .streak, goal: 30, gem: "rubin", rarity: .epic,
+            fact: "Chrom färbt ihn rot und lässt ihn unter UV-Licht sogar leuchten."),
+        Artifact(
+            id: "reviews-5000", name: "Paraíba-Turmalin", metric: .reviews, goal: 5000, gem: "paraiba", rarity: .legendary,
+            fact: "Erst in den 1980ern in Brasilien entdeckt. Kupfer gibt ihm das Neonblau."),
+        Artifact(
+            id: "perfect-100", name: "Edelopal", metric: .perfectDays, goal: 100, gem: "edelopal", rarity: .legendary,
+            fact: "Winzige Kieselkugeln zerlegen das Licht in alle Farben."),
+        Artifact(
+            id: "streak-100", name: "Schwarzer Opal", metric: .streak, goal: 100, gem: "schwarzopal", rarity: .legendary,
+            fact: "Der begehrteste Opal, vor allem aus Lightning Ridge in Australien."),
+        Artifact(
+            id: "week-52", name: "Diamant", metric: .studyWeeks, goal: 52, gem: "diamant", rarity: .legendary,
+            fact: "Entstand vor Milliarden von Jahren tief im Erdmantel."),
     ]
 }
 

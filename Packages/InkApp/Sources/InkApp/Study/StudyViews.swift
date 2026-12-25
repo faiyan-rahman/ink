@@ -24,6 +24,7 @@ struct StudyHomeView: View {
     @State private var showMissionSetup = false
     @State private var showFlight = false
     @State private var launchAfterSetup = false
+    @State private var showPauseSetup = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var study: StudyModel { model.study }
@@ -35,6 +36,7 @@ struct StudyHomeView: View {
                 if sizeClass == .compact {
                     heroTile
                     missionTile
+                    pauseTile
                     TodayTasksCard(study: study)
                     planTile
                     habitsTile
@@ -49,6 +51,10 @@ struct StudyHomeView: View {
                         }
                         GridRow {
                             missionTile
+                                .gridCellColumns(2)
+                        }
+                        GridRow {
+                            pauseTile
                                 .gridCellColumns(2)
                         }
                         GridRow {
@@ -81,6 +87,9 @@ struct StudyHomeView: View {
         }
         .fullScreenCover(isPresented: $showFlight) {
             MissionFlightView(study: study)
+        }
+        .sheet(isPresented: $showPauseSetup) {
+            PauseSetupSheet(study: study)
         }
         .fullScreenCover(item: $session) { request in
             ReviewSessionView(model: model, cards: request.cards)
@@ -136,6 +145,29 @@ struct StudyHomeView: View {
             .buttonStyle(.borderedProminent)
             .tint(Esro.indigo)
         }
+        .studyTile()
+    }
+
+    private var pauseTile: some View {
+        Button {
+            showPauseSetup = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "wind")
+                    .font(.title2)
+                    .foregroundStyle(Esro.indigo)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pause vor dem Scrollen").font(.headline)
+                    Text("Kurz durchatmen, bevor Instagram oder TikTok aufgehen")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
         .studyTile()
     }
 
