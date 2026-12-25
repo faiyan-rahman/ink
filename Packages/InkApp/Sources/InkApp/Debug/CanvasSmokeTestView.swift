@@ -5,7 +5,7 @@ import SwiftUI
 /// Smoke-Test: Zeichnen mit PencilKit, Zeichnung in Supabase Storage
 /// hochladen und wieder laden, und prüfen, dass RLS fremde Pfade ablehnt.
 ///
-/// Das ist NICHT Es Canvas – nur der Beweis, dass die Kette
+/// Das ist NICHT der echte Canvas – nur der Beweis, dass die Kette
 /// xtool → iPad → PencilKit → Login → Storage funktioniert.
 struct CanvasSmokeTestView: View {
     let blobs: any BlobStore
@@ -89,7 +89,7 @@ struct CanvasSmokeTestView: View {
     }
 }
 
-/// PKCanvasView in SwiftUI. E ersetzt das später durch den echten Canvas.
+/// PKCanvasView in SwiftUI. Wird später durch den echten Canvas ersetzt.
 struct PencilCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
 

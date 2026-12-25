@@ -5,7 +5,7 @@ import SwiftUI
 /// Was sich zwischen den Hüllen unterscheiden darf.
 public struct RootOptions: Sendable {
     /// Sign in with Apple braucht ein Entitlement, das es nur mit bezahltem
-    /// Developer-Account gibt. Es Xcode-Hülle: true, Fs xtool-Hülle erstmal false.
+    /// Developer-Account gibt. Spätere Xcode-Hülle: true, xtool-Hülle erstmal false.
     public var appleSignInEnabled: Bool
 
     public init(appleSignInEnabled: Bool = false) {

@@ -33,6 +33,7 @@ public enum StrokeGeometry {
     }
 
     // MARK: 2. Gleichmäßig verteilen
+
     public static func resampled(_ samples: [StrokeSample], spacing: Double) -> [StrokeSample] {
         guard samples.count > 1, spacing > 0 else { return samples }
         var result = [samples[0]]

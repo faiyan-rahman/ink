@@ -1,6 +1,6 @@
 // swift-tools-version: 6.1
 //
-// Fs xtool-Hülle. Enthält nur den @main-Einstieg; alles andere kommt aus
+// xtool-Hülle. Enthält nur den @main-Einstieg; alles andere kommt aus
 // Packages/InkApp. xtool erwartet genau EIN Library-Produkt = die App.
 import PackageDescription
 

@@ -1,8 +1,8 @@
 // swift-tools-version: 6.1
 //
 // InkApp: ALLE SwiftUI-Views. Wird von beiden Hüllen eingebunden:
-//   - Shells/Xcode (E): XcodeGen-Projekt, Mac Catalyst, TestFlight
-//   - Shells/xtool (F): xtool, per USB aufs iPad
+//   - Shells/xtool: xtool, per USB aufs iPad (aktuell die einzige Hülle)
+//   - Shells/Xcode (später, braucht macOS): XcodeGen-Projekt, Mac Catalyst, TestFlight
 //
 // Regeln, damit es in beiden baut:
 //   * nur SwiftUI (+ UIKit/PencilKit über UIViewRepresentable)

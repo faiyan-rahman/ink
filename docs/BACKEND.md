@@ -34,7 +34,7 @@ Serverstand holen → LastWriterWins.decide(local, server)
    └─ .upToDate                            war schon drin (Antwort ging verloren)
 ```
 
-Bei Seiten heißt das: die ganze Zeichnung gewinnt oder verliert. Für eine Person mit mehreren Geräten ist das fast immer richtig. Wenn ihr später wirklich gleichzeitig auf derselben Seite schreibt, ist der nächste Schritt: Striche statt Seiten zusammenführen (PKDrawing kann `appending`).
+Bei Seiten heißt das: die ganze Zeichnung gewinnt oder verliert. Für eine Person mit mehreren Geräten ist das fast immer richtig. Wenn später wirklich zwei Geräte gleichzeitig auf derselben Seite schreiben, ist der nächste Schritt: Striche statt Seiten zusammenführen (PKDrawing kann `appending`).
 
 Grenze: Geht eine Geräteuhr falsch, stimmt LWW nicht. Später ggf. Hybrid Logical Clock.
 
@@ -56,4 +56,4 @@ Grenze: Geht eine Geräteuhr falsch, stimmt LWW nicht. Später ggf. Hybrid Logic
 
 - Hart löschen: Edge Function oder `pg_cron`, die Zeilen mit `deleted_at < now() - 30 days` samt Storage-Dateien entfernt.
 - Volltextsuche in Notizen: generierte `tsvector`-Spalte aus `blocks`.
-- Teilen zwischen E und F: Tabelle `shares` + Policies mit `exists (select 1 from shares …)`.
+- Teilen zwischen Nutzern: Tabelle `shares` + Policies mit `exists (select 1 from shares …)`.

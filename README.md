@@ -2,19 +2,20 @@
 
 ```
 Packages/
-  InkCore/   Modelle, Repository-Protokolle, Last-Writer-Wins, Block-Editor, Markdown   (F)
+  InkCore/   Modelle, Repository-Protokolle, Last-Writer-Wins, Block-Editor, Markdown
              → reines Swift, baut + testet auch unter Linux/WSL
-  InkSync/   supabase-swift, Auth, Storage, später Offline-Queue (SwiftData) + Realtime  (F)
-  InkApp/    ALLE SwiftUI-Views                                                        (E + F)
+  InkSync/   supabase-swift, Auth, Storage, später Offline-Queue (SwiftData) + Realtime
+  InkApp/    ALLE SwiftUI-Views
 Shells/
-  Xcode/     Es Hülle: XcodeGen, Mac Catalyst, Icon, TestFlight                          (E)
-  xtool/     Fs Hülle: Package.swift + xtool.yml, @main → RootView()                     (F)
+  Xcode/     (noch leer) spätere Hülle: XcodeGen, Mac Catalyst, Icon, TestFlight – braucht macOS
+  xtool/     Haupt-Hülle: Package.swift + xtool.yml, @main → RootView()
 supabase/
   migrations/   SQL-Schema (eine Datei pro Änderung)
   tests/        pgTAP-Tests für RLS
 docs/
-  SETUP-WSL.md  Fs Einrichtung Schritt für Schritt
-  BACKEND.md    Sync- und Sicherheitsentscheidungen
+  SETUP-WSL.md     Einrichtung Schritt für Schritt (Windows/WSL/xtool/iPad/Supabase)
+  BACKEND.md       Sync- und Sicherheitsentscheidungen
+  WEITERMACHEN.md  Start/Stopp-Routine und offene Punkte
 ```
 
 Abhängigkeiten zeigen nur nach unten: `Shell → InkApp → InkSync → InkCore`. Views kennen Supabase nicht, sondern nur die Protokolle aus InkCore.
@@ -23,8 +24,9 @@ Abhängigkeiten zeigen nur nach unten: `Shell → InkApp → InkSync → InkCore
 
 ```bash
 swift test --package-path Packages/InkCore      # Logik-Tests (WSL oder Mac)
-supabase db reset && supabase test db           # Schema neu einspielen + RLS-Tests
-cd Shells/xtool && xtool dev                    # F: bauen + aufs iPad
+supabase db reset && supabase test db           # lokal: Schema neu einspielen + RLS-Tests
+supabase db push --remote                       # Migrationen ins gehostete Projekt
+cd Shells/xtool && xtool dev                    # bauen + aufs iPad
 ```
 
 ## Regeln für InkApp (damit es in Xcode UND xtool baut)
@@ -34,9 +36,9 @@ cd Shells/xtool && xtool dev                    # F: bauen + aufs iPad
 - Nur Quellcode-Abhängigkeiten (kein `binaryTarget`).
 - Mac-Spezielles in `#if targetEnvironment(macCatalyst)`.
 - Unterschiede zwischen den Hüllen über `RootOptions`, nicht über `#if`.
-- `Package.resolved` committen, damit beide dieselben Paketversionen bauen.
+- `Package.resolved` committen, damit alle Hüllen dieselben Paketversionen bauen.
 
-## Für E: Xcode-Hülle anbinden
+## Später: Xcode-Hülle anbinden (braucht macOS)
 
 In `Shells/Xcode/project.yml` (XcodeGen) die lokalen Packages eintragen:
 
@@ -60,4 +62,4 @@ Einstieg:
 }
 ```
 
-Entitlement `com.apple.developer.applesignin = [Default]` und die Capability „Sign in with Apple“ für die Release-Bundle-ID. Bitte dieselbe Xcode-Version wie F in xtool (27.1).
+Entitlement `com.apple.developer.applesignin = [Default]` und die Capability „Sign in with Apple“ für die Release-Bundle-ID. Dieselbe Xcode-Version verwenden wie das SDK in xtool (27.1).

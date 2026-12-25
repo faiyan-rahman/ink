@@ -1,4 +1,4 @@
-# Setup für F: Windows + WSL + xtool + Supabase
+# Setup: Windows + WSL + xtool + Supabase
 
 Stand: November 2026 (Swift 6.4, Xcode 27.1, xtool 1.x, Supabase CLI 3.x, supabase-swift 2.55).
 Reihenfolge einhalten – spätere Schritte bauen auf früheren auf.
@@ -11,7 +11,7 @@ Reihenfolge einhalten – spätere Schritte bauen auf früheren auf.
 | 4 | VS Code + Extensions | Windows + Ubuntu |
 | 5 | Repo klonen | Ubuntu |
 | 6 | Xcode.xip + xtool + `xtool setup` | Ubuntu |
-| 7 | iPad per USB (usbipd-win) | PowerShell + Ubuntu |
+| 7 | iPad-Verbindung (siehe Hinweis in Abschnitt 7) | PowerShell + Ubuntu |
 | 8 | Docker Desktop + Supabase CLI | Windows + Ubuntu |
 | 9 | Supabase-Projekt (lokal + gehostet) | Ubuntu + Browser |
 | 10 | Erster Lauf aufs iPad | Ubuntu + iPad |
@@ -84,7 +84,7 @@ hash -r
 swift --version     # Swift version 6.4.x
 ```
 
-> **Warum swiftly?** E hat Swift über Xcode. Mit swiftly kannst du exakt dieselbe Hauptversion installieren und später per `swiftly install 6.5` / `swiftly use` wechseln – wichtig, damit ihr nicht gegen verschiedene Compiler-Versionen entwickelt.
+> **Warum swiftly?** Mit swiftly installierst du gezielt eine Swift-Version und kannst später per `swiftly install 6.5` / `swiftly use` wechseln – wichtig, damit der Compiler zur Version des Xcode-SDKs in xtool passt.
 
 ## 4. VS Code
 
@@ -112,7 +112,7 @@ cd ink
 
 ### 6a. Xcode.xip laden
 
-Im **Windows-Browser** <https://developer.apple.com/download/all/?q=Xcode> öffnen, mit Apple-ID anmelden, **Xcode 27.1** laden (gleiche Version wie bei E – sonst baut ihr gegen unterschiedliche SDKs). Danach in WSL kopieren:
+Im **Windows-Browser** <https://developer.apple.com/download/all/?q=Xcode> öffnen, mit Apple-ID anmelden, **Xcode 27.1** laden (dieselbe Version später auch für die Xcode-Hülle verwenden). Danach in WSL kopieren:
 
 ```bash
 cp /mnt/c/Users/<du>/Downloads/Xcode_27.1.xip ~/
@@ -141,10 +141,10 @@ Erst fragt xtool nach dem **Login-Modus**:
 
 | Modus | Wann | Folgen |
 |---|---|---|
-| **0: API Key** | E hat das bezahlte Developer Program | Gleiche Team-ID wie Es Builds, Sign in with Apple möglich, Profile laufen 1 Jahr |
+| **0: API Key** | bezahltes Developer Program (99 €/Jahr) | Sign in with Apple möglich, Profile laufen 1 Jahr |
 | **1: Password** | kein bezahlter Account | Kostenloses Profil: App läuft **7 Tage**, max. 3 eigene Apps gleichzeitig, **kein Sign in with Apple** |
 
-**Empfehlung:** E legt in App Store Connect → Users and Access → Integrations → **Team Keys** einen Schlüssel mit Rolle **App Manager** an und gibt dir sicher (nicht übers Repo!) die `.p8`-Datei, die Key-ID und die Issuer-ID. Die `.p8` gehört nach `~/.config/…`, niemals ins Repo (`*.p8` steht in `.gitignore`).
+**Empfehlung:** Ohne bezahlten Account **1: Password** wählen. Mit Developer Program: in App Store Connect → Users and Access → Integrations → **Team Keys** einen Schlüssel mit Rolle **App Manager** anlegen und die `.p8`-Datei, die Key-ID und die Issuer-ID sicher aufbewahren (nicht im Repo!). Die `.p8` gehört nach `~/.config/…`, niemals ins Repo (`*.p8` steht in `.gitignore`).
 
 Danach fragt xtool nach dem Pfad zur xip:
 
@@ -161,6 +161,8 @@ swift sdk list      # → darwin
 > **Warum geht das ohne Mac?** Der Swift-Compiler kann für jede Plattform übersetzen, er braucht nur deren Header und Bibliotheken (das SDK). Die stecken im Xcode-Archiv. Signieren und Installieren macht xtool über dieselben Protokolle wie Xcode.
 
 ## 7. iPad per USB in WSL
+
+> **Achtung – so läuft es tatsächlich:** Die usbipd-Durchreichung unten hat für Installationen **nicht** funktioniert (hängt bei `[Connecting]`, „message was too large“). Stattdessen verwaltet Windows das iPad (App „Apple-Geräte“/iTunes) und WSL greift per Portweiterleitung auf Port 27015 zu. Die Befehle dafür stehen in `docs/WEITERMACHEN.md` (Startroutine und „No device found“). Die usbipd-Anleitung bleibt nur als Referenz stehen.
 
 ### 7a. usbipd-win (Windows)
 
@@ -258,20 +260,20 @@ supabase migration new kurzer_name   # neue Datei in supabase/migrations
 supabase db reset && supabase test db
 ```
 
-### 9b. Gehostet (für die App auf dem iPad und Es Builds)
+### 9b. Gehostet (für die App auf dem iPad)
 
 1. Auf <https://supabase.com/dashboard> ein Projekt anlegen (Region Frankfurt `eu-central-1`).
 2. Verknüpfen und Schema hochschieben:
    ```bash
    supabase login
    supabase link --project-ref <ref-aus-der-dashboard-url>
-   supabase db push
+   supabase db push --remote   # CLI 3.x: ohne --remote zielt der Befehl auf die LOKALE Datenbank
    ```
 3. Dashboard → Project Settings → **API Keys**: Project-URL und **publishable key** in `Packages/InkApp/Sources/InkApp/Resources/SupabaseConfig.plist` eintragen. (Der *secret key* kommt nirgends in die App.)
 4. Authentication → Sign In / Providers → **Email**: aktiv. Zum Testen kannst du „Confirm email“ kurz ausschalten, sonst musst du den Link aus der Mail öffnen.
-5. Später für Sign in with Apple: Authentication → Providers → **Apple** aktivieren und unter *Client IDs* die Bundle-IDs **beider** Hüllen eintragen (Es Release-ID und `…ink.dev`).
+5. Später für Sign in with Apple: Authentication → Providers → **Apple** aktivieren und unter *Client IDs* die Bundle-IDs eintragen (`…ink.dev` und später die Release-ID der Xcode-Hülle).
 
-> **Warum gehostet fürs iPad?** Das iPad müsste sonst über dein WLAN auf Docker in WSL zugreifen (Firewall, wechselnde IPs, http statt https). Mit dem gehosteten Projekt funktioniert es überall gleich, und E testet gegen dieselben Daten.
+> **Warum gehostet fürs iPad?** Das iPad müsste sonst über dein WLAN auf Docker in WSL zugreifen (Firewall, wechselnde IPs, http statt https). Mit dem gehosteten Projekt funktioniert es überall gleich, und alle Geräte arbeiten mit denselben Daten.
 
 ## 10. Erster Lauf aufs iPad
 

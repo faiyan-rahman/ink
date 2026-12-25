@@ -130,6 +130,7 @@ public actor SyncEngine<Record: SyncableRecord> {
         let dirty = try await store.dirtyEntries()
             .map(\.record)
             .sorted { $0.createdAt < $1.createdAt }
+
         for local in dirty {
             do {
                 switch try await pushOne(local) {

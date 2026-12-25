@@ -250,4 +250,5 @@ struct SyncEngineTests {
         #expect(result.record.name == "Noch neuer")
         #expect(result.record.version == 2)
         #expect(result.isDirty == true)
-    }}
+    }
+}

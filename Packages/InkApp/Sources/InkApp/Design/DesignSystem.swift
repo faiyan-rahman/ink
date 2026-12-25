@@ -406,6 +406,7 @@ private struct CoverTexture: View {
         .allowsHitTesting(false)
     }
 }
+
 /// Kleine Sterne (reproduzierbar verteilt).
 private struct StarDots: View {
     let count: Int

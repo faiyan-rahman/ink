@@ -32,8 +32,7 @@
 | Supabase: `connection timeout` | Projekt pausiert (nach ~1 Woche ohne Nutzung): Dashboard → **Restore project** |
 | Supabase-Befehl trifft die falsche DB | Fürs gehostete Projekt immer `--remote` anhängen |
 
-**Netzwerk:** WSL läuft inzwischen im „mirrored“-Modus – Ubuntu erreicht den Apple-Dienst direkt über `127.0.0.1:27015` (`USBMUXD_SOCKET_ADDRESS` in `~/.bashrc`). Die alte `netsh
-portproxy`-Weiterleitung wird nicht mehr gebraucht.
+**Netzwerk:** WSL läuft inzwischen im „mirrored“-Modus – Ubuntu erreicht den Apple-Dienst direkt über `127.0.0.1:27015` (`USBMUXD_SOCKET_ADDRESS` in `~/.bashrc`). Die alte `netsh portproxy`-Weiterleitung wird nicht mehr gebraucht.
 
 ## Offen
 

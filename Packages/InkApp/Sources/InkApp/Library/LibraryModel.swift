@@ -106,6 +106,7 @@ final class LibraryModel {
     var folderChoices: [Folder] {
         planets.flatMap { [$0] + moons(of: $0.id) }
     }
+
     func folder(_ id: UUID) -> Folder? {
         folders.first { $0.id == id }
     }

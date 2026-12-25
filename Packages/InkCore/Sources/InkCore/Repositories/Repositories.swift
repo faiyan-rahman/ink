@@ -7,7 +7,7 @@ import Foundation
 /// - InkApp hängt nur von InkCore ab, nicht von Supabase/SwiftData. Die echte
 ///   Implementierung (lokaler Cache + Offline-Queue + Supabase) lebt in InkSync.
 /// - Für Tests und zum UI-Bauen ohne Netz gibt es `InMemoryRepository`.
-/// - E kann am Canvas arbeiten, während der Sync noch nicht fertig ist.
+/// - Die UI (z. B. der Canvas) lässt sich bauen, bevor der Sync fertig ist.
 ///
 /// Alle Methoden arbeiten **lokal zuerst**: `save` schreibt sofort in den
 /// lokalen Speicher und reiht die Änderung für den Upload ein. Die UI wartet

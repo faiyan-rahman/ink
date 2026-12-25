@@ -1,4 +1,3 @@
-
 import InkCore
 import InkSync
 import SwiftUI
@@ -160,7 +159,7 @@ final class SyncTestModel {
             let report = try await engine.sync()
             let time = Date().formatted(date: .omitted, time: .standard)
             if let firstError = report.failures.values.first {
-                status = "⚠️  \(time): \(report.failures.count) Fehler – \(firstError)"
+                status = "⚠️ \(time): \(report.failures.count) Fehler – \(firstError)"
             } else {
                 status = "✅ \(time) – hoch: \(report.pushed), Server gewann: \(report.serverWon), empfangen: \(report.received)"
             }

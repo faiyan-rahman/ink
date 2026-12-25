@@ -1,0 +1,971 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>EsroNote – Design-Prototyp</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* =========================================================================
+   EsroNote – Design-Prototyp v2 (nur zum Anschauen, kein App-Code)
+   Schrift: Inter als Ersatz für SF Pro. Glas: backdrop-filter als Näherung
+   an Liquid Glass. Alle Grafiken sind selbst gezeichnet.
+   ========================================================================= */
+:root {
+  --accent: #5E5CE6;
+  --accent-soft: rgba(94,92,230,.14);
+  --visor: #F6A93B;
+  --bg: #F3F4F8;
+  --bg-2: #FFFFFF;
+  --text: #111320;
+  --text-2: rgba(17,19,32,.62);
+  --text-3: rgba(17,19,32,.38);
+  --sep: rgba(17,19,32,.08);
+  --paper: #FCFBF8;
+  --glass-bg: rgba(255,255,255,.58);
+  --glass-border: rgba(255,255,255,.75);
+  --glass-shadow: 0 8px 32px rgba(20,24,60,.12), 0 1px 2px rgba(20,24,60,.08);
+  --radius-l: 22px;
+  --ease: cubic-bezier(.2,.8,.2,1);
+  --spring: cubic-bezier(.34,1.45,.5,1);
+}
+.dark {
+  --bg: #070A18;
+  --bg-2: #0E1226;
+  --text: #F2F3FA;
+  --text-2: rgba(242,243,250,.64);
+  --text-3: rgba(242,243,250,.36);
+  --sep: rgba(255,255,255,.08);
+  --paper: #1A1D2C;
+  --glass-bg: rgba(30,34,58,.52);
+  --glass-border: rgba(255,255,255,.14);
+  --glass-shadow: 0 10px 40px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.3);
+  --accent-soft: rgba(125,122,255,.22);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: "Inter", -apple-system, system-ui, sans-serif;
+  background: #1b1d24; color: #e8eaf3;
+  display: flex; flex-direction: column; align-items: center;
+  -webkit-font-smoothing: antialiased;
+}
+button { font-family: inherit; }
+
+/* ---------- Bedienleiste außerhalb des iPads ---------- */
+.stage-bar { display: flex; gap: 8px; padding: 14px; align-items: center; color: #cfd2e0; font-size: 13px; }
+.stage-bar button { font: inherit; color: #e8eaf3; background: #2a2d38; border: 1px solid #3a3e4c; padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.stage-bar button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.stage-bar .hint { margin-left: 12px; opacity: .7; }
+
+/* ---------- iPad-Rahmen ---------- */
+.device { width: 1180px; height: 820px; border-radius: 38px; padding: 14px; background: #0b0c10; box-shadow: 0 30px 80px rgba(0,0,0,.55), inset 0 0 0 2px #2b2e37; transform-origin: top center; }
+.screen { position: relative; width: 100%; height: 100%; border-radius: 26px; overflow: hidden; background: var(--bg); color: var(--text); transition: background .4s var(--ease), color .4s; }
+.view { position: absolute; inset: 0; display: none; }
+.view.active { display: block; }
+
+/* ---------- Glas ---------- */
+.glass {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(255,255,255,.55);
+}
+
+#stars { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .6s; pointer-events: none; }
+.dark #stars { opacity: 1; }
+
+.toast { position: absolute; left: 50%; top: 76px; transform: translate(-50%, -10px); opacity: 0; z-index: 60; padding: 10px 18px; border-radius: 999px; font-size: 13.5px; font-weight: 500; transition: all .4s var(--spring); pointer-events: none; white-space: nowrap; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* =========================================================================
+   PLANETEN
+   ========================================================================= */
+.planet-svg { display: block; overflow: visible; transition: transform .6s var(--spring); }
+.surface { animation: drift var(--speed, 40s) linear infinite; }
+@keyframes drift { to { transform: translateX(-100px); } }
+.lava-glow { animation: pulse 3.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .55; } }
+
+/* =========================================================================
+   BIBLIOTHEK
+   ========================================================================= */
+.library { display: flex; height: 100%; }
+.sidebar { width: 272px; margin: 12px 0 12px 12px; border-radius: var(--radius-l); display: flex; flex-direction: column; padding: 18px 12px 12px; z-index: 2; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 14px; }
+.brand svg { width: 30px; height: 30px; }
+.brand b { font-size: 19px; letter-spacing: -.02em; }
+.search { display: flex; align-items: center; gap: 8px; margin: 0 4px 14px; padding: 8px 12px; border-radius: 12px; background: var(--sep); color: var(--text-3); font-size: 14px; }
+.nav-group { font-size: 12px; font-weight: 600; color: var(--text-3); padding: 12px 10px 6px; letter-spacing: .02em; }
+.nav-item { display: flex; align-items: center; gap: 11px; padding: 7px 10px; margin: 1px 0; border-radius: 11px; font-size: 14.5px; cursor: pointer; transition: background .2s var(--ease), transform .25s var(--spring); }
+.nav-item:hover { background: var(--sep); }
+.nav-item:active { transform: scale(.97); }
+.nav-item.sel { background: var(--accent); color: #fff; }
+.nav-item.sel .count { color: rgba(255,255,255,.8); }
+.nav-item .count { margin-left: auto; font-size: 12.5px; color: var(--text-3); }
+.nav-item.child { padding-left: 28px; }
+.nav-item > svg { width: 18px; height: 18px; flex: none; }
+.nav-item .mini { width: 22px; height: 22px; flex: none; display: grid; place-items: center; }
+.sidebar .spacer { flex: 1; }
+.sync-pill { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--sep); font-size: 12.5px; color: var(--text-2); }
+.orbit { position: relative; width: 22px; height: 22px; flex: none; }
+.orbit .planet { position: absolute; inset: 7px; border-radius: 50%; background: var(--accent); }
+.orbit .ring { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid var(--accent-soft); }
+.orbit .sat { position: absolute; inset: 0; animation: spin 3.2s linear infinite; }
+.orbit .sat::before { content: ""; position: absolute; top: -1px; left: 9px; width: 5px; height: 5px; border-radius: 50%; background: var(--visor); box-shadow: 0 0 6px var(--visor); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.main { flex: 1; position: relative; overflow: hidden; }
+.main-scroll { position: absolute; inset: 0; overflow-y: auto; padding: 26px 34px 60px; scrollbar-width: none; }
+.main-head { display: flex; align-items: center; gap: 14px; margin: 54px 0 22px; min-height: 52px; }
+.main-head h1 { font-size: 34px; letter-spacing: -.025em; margin: 0; }
+.main-head .sub { color: var(--text-3); font-size: 15px; margin-top: 10px; }
+.main-head .head-planet:empty { display: none; }
+
+.topbar { position: absolute; top: 14px; right: 20px; left: 20px; height: 44px; z-index: 5; display: flex; justify-content: flex-end; gap: 10px; pointer-events: none; }
+.capsule { pointer-events: auto; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 999px; }
+.capsule button { border: 0; background: transparent; color: var(--text); width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center; cursor: pointer; transition: background .2s, transform .3s var(--spring); }
+.capsule button:hover { background: var(--sep); }
+.capsule button:active { transform: scale(.88); }
+.capsule button svg { width: 19px; height: 19px; }
+.btn-new { pointer-events: auto; border: 0; cursor: pointer; color: #fff; background: var(--accent); font: 600 14.5px "Inter", system-ui; padding: 0 18px 0 14px; height: 44px; border-radius: 999px; display: flex; align-items: center; gap: 6px; box-shadow: 0 8px 24px rgba(94,92,230,.35), inset 0 1px 0 rgba(255,255,255,.35); transition: transform .35s var(--spring); }
+.btn-new:hover { transform: translateY(-1px) scale(1.03); }
+.btn-new:active { transform: scale(.95); }
+.btn-new svg { width: 18px; height: 18px; }
+
+.menu { position: absolute; top: 64px; right: 20px; z-index: 25; border-radius: 20px; padding: 6px; width: 230px; transform-origin: top right; transform: scale(.8); opacity: 0; pointer-events: none; transition: transform .45s var(--spring), opacity .2s; }
+.menu.show { transform: scale(1); opacity: 1; pointer-events: auto; }
+.menu button { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: transparent; color: var(--text); font-size: 15px; padding: 10px 12px; border-radius: 14px; cursor: pointer; text-align: left; }
+.menu button:hover { background: var(--sep); }
+.menu button small { display: block; color: var(--text-3); font-size: 12px; }
+.menu .mi { width: 30px; height: 30px; display: grid; place-items: center; }
+
+.section-title { font-size: 13px; font-weight: 600; color: var(--text-3); margin: 8px 0 12px; letter-spacing: .02em; }
+
+/* Planeten-Kacheln (Ordner) */
+.planets { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 16px; margin-bottom: 30px; }
+.planet-tile { height: 196px; border-radius: 22px; cursor: pointer; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; padding: 0 12px 16px; background: var(--bg-2); box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 6px 20px rgba(20,24,60,.06); transition: transform .45s var(--spring), box-shadow .3s var(--ease); overflow: hidden; }
+.planet-tile::before { content: ""; position: absolute; inset: 0; background: radial-gradient(60% 50% at 50% 38%, var(--tint, transparent), transparent 70%); opacity: .35; }
+.planet-tile:hover { transform: translateY(-3px); box-shadow: 0 16px 34px rgba(20,24,60,.13); }
+.planet-tile:hover .planet-svg { transform: scale(1.08) rotate(-6deg); }
+.planet-tile b { font-size: 15px; letter-spacing: -.01em; position: relative; }
+.planet-tile span { font-size: 12.5px; color: var(--text-3); margin-top: 2px; position: relative; }
+.dark .planet-tile { background: rgba(255,255,255,.04); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); }
+.stage { position: absolute; top: 18px; left: 50%; width: 120px; height: 120px; margin-left: -60px; display: grid; place-items: center; }
+.moon-orbit { position: absolute; border-radius: 50%; border: 1px dashed rgba(120,124,170,.28); animation: spin var(--d, 16s) linear infinite; }
+.moon-orbit .moon { position: absolute; top: -8px; left: 50%; margin-left: -8px; animation: spin var(--d, 16s) linear infinite reverse; }
+.planet-tile.moonish { height: 160px; }
+.planet-tile.moonish .stage { width: 90px; height: 90px; margin-left: -45px; }
+
+/* Notizbuch-Cover */
+.books { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 30px 24px; }
+.book { cursor: pointer; perspective: 900px; }
+.cover { aspect-ratio: 3 / 4; border-radius: 6px 14px 14px 6px; position: relative; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,.12), 0 14px 28px rgba(20,24,60,.16); transition: transform .5s var(--spring), box-shadow .4s var(--ease); transform-origin: left center; }
+.book:hover .cover { transform: rotateY(-9deg) translateY(-4px); box-shadow: 0 4px 8px rgba(0,0,0,.12), 0 24px 40px rgba(20,24,60,.22); }
+.cover::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 12px; background: linear-gradient(90deg, rgba(0,0,0,.22), rgba(0,0,0,.04) 70%, rgba(255,255,255,.18)); }
+.cover::after { content: ""; position: absolute; inset: 0; background: linear-gradient(115deg, rgba(255,255,255,.28) 0%, rgba(255,255,255,0) 38%); }
+.cover .label { position: absolute; left: 24px; right: 14px; bottom: 16px; color: rgba(255,255,255,.92); font-size: 13px; font-weight: 600; }
+.cover.light .label { color: rgba(20,22,40,.8); }
+.book .title { font-size: 14px; font-weight: 600; margin-top: 12px; }
+.book .meta { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.c-nebula { background: radial-gradient(120% 80% at 80% 10%, #8B7CFF 0%, #4B3FD1 35%, #1B1650 75%); }
+.c-nebula .art { position: absolute; inset: 0; background: radial-gradient(1.2px 1.2px at 30% 30%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 60% 20%, #fff 50%, transparent 51%), radial-gradient(1.4px 1.4px at 75% 55%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 45% 70%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 85% 80%, #fff 50%, transparent 51%); }
+.c-sand { background: #E9DCC6; } .c-sage { background: #9DB5A0; } .c-ink { background: #1F2433; }
+.c-coral { background: linear-gradient(160deg, #FF9A7A, #F0655A); } .c-sky { background: linear-gradient(170deg, #CFE3FF, #8FB6F2); } .c-mars { background: linear-gradient(165deg, #E9794C, #A83A26); }
+.patch { position: absolute; left: 50%; top: 38%; width: 58px; height: 58px; transform: translate(-40%, -50%); border-radius: 50%; border: 2px solid currentColor; opacity: .8; }
+.patch::before { content: ""; position: absolute; inset: 16px; border-radius: 50%; background: currentColor; opacity: .9; }
+.patch::after { content: ""; position: absolute; left: -10px; right: -10px; top: 24px; height: 10px; border: 2px solid currentColor; border-radius: 50%; transform: rotate(-18deg); }
+.lines { position: absolute; left: 30px; right: 18px; top: 26px; height: 40px; background: repeating-linear-gradient(180deg, currentColor 0 1.5px, transparent 1.5px 9px); opacity: .22; }
+
+.empty { display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 60px 0 0; }
+.empty.show { display: flex; }
+.empty svg { width: 180px; height: 180px; animation: float 6s ease-in-out infinite; }
+.empty h2 { margin: 18px 0 6px; font-size: 22px; letter-spacing: -.02em; }
+.empty p { margin: 0; color: var(--text-2); font-size: 15px; }
+@keyframes float { 0%,100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-12px) rotate(3deg); } }
+
+.stagger > * { animation: rise .55s var(--spring) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.97); } }
+
+/* Sheets */
+.scrim { position: absolute; inset: 0; background: rgba(10,12,30,.28); opacity: 0; pointer-events: none; transition: opacity .3s; z-index: 20; }
+.scrim.show { opacity: 1; pointer-events: auto; }
+.sheet { position: absolute; left: 50%; top: 50%; width: 560px; border-radius: 30px; padding: 24px; z-index: 21; transform: translate(-50%, -44%) scale(.96); opacity: 0; pointer-events: none; transition: transform .5s var(--spring), opacity .25s; }
+.sheet.show { transform: translate(-50%, -50%) scale(1); opacity: 1; pointer-events: auto; }
+.sheet h3 { margin: 0 0 16px; font-size: 20px; letter-spacing: -.02em; text-align: center; }
+.field { background: var(--sep); border-radius: 12px; padding: 12px 14px; font-size: 16px; margin-bottom: 18px; }
+.pick { display: flex; gap: 12px; margin-bottom: 18px; }
+.pick .cover { width: 66px; cursor: pointer; }
+.pick .cover.on { outline: 3px solid var(--accent); outline-offset: 3px; }
+.paper-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+.paper { aspect-ratio: 3/4; border-radius: 8px; background-color: var(--paper); cursor: pointer; box-shadow: inset 0 0 0 1px var(--sep); position: relative; }
+.paper.on { outline: 3px solid var(--accent); outline-offset: 2px; }
+.paper small { position: absolute; bottom: -22px; left: 0; right: 0; text-align: center; font-size: 12px; color: var(--text-2); }
+.p-lined { background-image: repeating-linear-gradient(180deg, transparent 0 11px, rgba(94,92,230,.25) 11px 12px); }
+.p-grid { background-image: linear-gradient(rgba(17,19,32,.09) 1px, transparent 1px), linear-gradient(90deg, rgba(17,19,32,.09) 1px, transparent 1px); background-size: 10px 10px; }
+.p-stars { background-image: radial-gradient(rgba(17,19,32,.3) 1px, transparent 1.3px); background-size: 10px 10px; }
+.sheet-actions { display: flex; gap: 10px; margin-top: 34px; }
+.sheet-actions button { flex: 1; height: 48px; border-radius: 999px; border: 0; font: 600 15px "Inter", system-ui; cursor: pointer; }
+.sheet-actions .sec { background: var(--sep); color: var(--text); }
+.sheet-actions .pri { background: var(--accent); color: #fff; }
+.planet-preview { height: 150px; display: grid; place-items: center; margin: -4px 0 8px; }
+.planet-preview .planet-svg { animation: pop .6s var(--spring); }
+@keyframes pop { from { transform: scale(.6) rotate(-20deg); opacity: 0; } }
+.planet-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 6px; }
+.pp { border-radius: 16px; padding: 10px 4px 8px; text-align: center; cursor: pointer; font-size: 12px; color: var(--text-2); transition: background .2s, transform .35s var(--spring); }
+.pp:hover { background: var(--sep); }
+.pp:active { transform: scale(.94); }
+.pp.on { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+.pp .planet-svg { margin: 0 auto 6px; }
+.pp.custom .ring-add { width: 52px; height: 52px; margin: 0 auto 6px; border-radius: 50%; border: 1.5px dashed var(--text-3); display: grid; place-items: center; font-size: 22px; color: var(--text-3); }
+.badge { display: inline-block; font-size: 10px; font-weight: 700; color: var(--visor); margin-left: 2px; }
+
+/* =========================================================================
+   NOTIZBUCH / EDITOR
+   ========================================================================= */
+.editor { position: absolute; inset: 0; background: var(--bg); }
+.dark .editor { background: #0A0D1C; }
+.ed-top { position: absolute; top: 12px; left: 14px; right: 14px; height: 50px; z-index: 6; display: flex; align-items: center; gap: 10px; }
+.ed-top .title { flex: 1; text-align: center; font-weight: 600; font-size: 15px; }
+.ed-top .title small { display: block; font-weight: 500; color: var(--text-3); font-size: 12px; }
+.back { display: flex; align-items: center; gap: 4px; padding: 0 16px 0 10px; height: 44px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 15px; color: var(--accent); }
+.back svg { width: 20px; height: 20px; }
+.canvas-wrap { position: absolute; inset: 0; overflow: auto; display: flex; justify-content: center; padding: 84px 0 120px 110px; scrollbar-width: none; }
+.page { width: 600px; height: 848px; flex: none; border-radius: 4px; position: relative; background-color: var(--paper); background-image: radial-gradient(rgba(17,19,32,.22) 1px, transparent 1.3px); background-size: 24px 24px; background-position: 12px 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 20px 50px rgba(20,24,60,.12); }
+.dark .page { background-image: radial-gradient(rgba(255,255,255,.18) 1px, transparent 1.3px); }
+.page canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; border-radius: 4px; }
+#ink { cursor: crosshair; }
+#laser { pointer-events: none; }
+.thumbs { position: absolute; left: 14px; top: 78px; bottom: 14px; width: 86px; border-radius: 20px; z-index: 4; padding: 14px 10px; display: flex; flex-direction: column; gap: 26px; align-items: center; }
+.thumb { width: 56px; aspect-ratio: 3/4.24; border-radius: 4px; background: var(--paper); box-shadow: 0 1px 3px rgba(0,0,0,.15); cursor: pointer; position: relative; font-size: 10px; color: var(--text-3); }
+.thumb.on { outline: 2.5px solid var(--accent); outline-offset: 3px; }
+.thumb span { position: absolute; bottom: -17px; left: 0; right: 0; text-align: center; }
+.thumb.add { display: grid; place-items: center; background: transparent; border: 1.5px dashed var(--text-3); box-shadow: none; font-size: 20px; }
+
+/* ---- Werkzeugleiste: verschiebbar, dockt an allen vier Rändern an ---- */
+.toolbar { position: absolute; z-index: 7; display: flex; align-items: center; gap: 4px; padding: 8px 12px 8px 6px; border-radius: 999px; }
+.toolbar.dragging { transform: scale(1.04); box-shadow: 0 24px 60px rgba(20,24,60,.28); cursor: grabbing; }
+.grip { width: 22px; height: 44px; display: grid; grid-template-columns: 4px 4px; gap: 4px 5px; align-content: center; justify-content: center; cursor: grab; border-radius: 10px; }
+.grip:hover { background: var(--sep); }
+.grip i { width: 4px; height: 4px; border-radius: 50%; background: var(--text-3); }
+.tool { width: 44px; height: 56px; border: 0; background: transparent; cursor: pointer; position: relative; display: flex; align-items: flex-end; justify-content: center; overflow: hidden; border-radius: 12px; }
+.tool svg { width: 30px; height: 52px; transition: transform .45s var(--spring); transform: translateY(12px); }
+.tool.on svg { transform: translateY(2px); }
+.tool:hover:not(.on) svg { transform: translateY(8px); }
+.tb-sep { width: 1px; height: 30px; background: var(--sep); margin: 0 6px; flex: none; }
+.tb-group { display: flex; align-items: center; gap: 2px; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 0; cursor: pointer; margin: 0 3px; transition: transform .35s var(--spring); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); flex: none; }
+.swatch.on { transform: scale(1.18); box-shadow: 0 0 0 2.5px var(--bg), 0 0 0 4.5px currentColor; }
+.width { width: 32px; height: 32px; border-radius: 50%; border: 0; background: transparent; cursor: pointer; display: grid; place-items: center; flex: none; }
+.width i { display: block; border-radius: 50%; background: var(--text); }
+.width.on { background: var(--sep); }
+.icon-btn { width: 40px; height: 40px; border: 0; background: transparent; color: var(--text); border-radius: 12px; cursor: pointer; display: grid; place-items: center; flex: none; transition: background .2s, transform .3s var(--spring); }
+.icon-btn:hover { background: var(--sep); }
+.icon-btn:active { transform: scale(.9); }
+.icon-btn.on { background: var(--accent-soft); color: var(--accent); }
+.icon-btn svg { width: 21px; height: 21px; }
+/* senkrecht (links/rechts angedockt): zwei Spalten */
+.toolbar.vertical { display: grid; grid-template-columns: 44px 44px; gap: 4px; padding: 6px 8px 12px; border-radius: 26px; justify-items: center; align-items: center; }
+.toolbar.vertical .grip { grid-column: 1 / -1; width: 44px; height: 22px; grid-template-columns: repeat(3, 4px); grid-template-rows: 4px 4px; }
+.toolbar.vertical .tb-sep { grid-column: 1 / -1; width: 70px; height: 1px; margin: 4px 0; }
+.toolbar.vertical .tb-group { display: contents; }
+.toolbar.vertical .tool { height: 44px; align-items: center; }
+.toolbar.vertical .tool svg { transform: rotate(-45deg) scale(.72); }
+.toolbar.vertical .tool.on { background: var(--accent-soft); }
+.toolbar.vertical .tool.on svg { transform: rotate(-45deg) scale(.82); }
+
+/* ---- Lineal ---- */
+.ruler { position: absolute; left: 0; top: 0; width: 520px; height: 60px; border-radius: 10px; display: none; cursor: grab; z-index: 3;
+  background: rgba(255,255,255,.55); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  border: 1px solid rgba(17,19,32,.16); box-shadow: 0 8px 24px rgba(20,24,60,.16); transform-origin: 260px 30px; }
+.dark .ruler { background: rgba(40,44,70,.6); border-color: rgba(255,255,255,.18); }
+.ruler.show { display: block; animation: pop .45s var(--spring); }
+.ruler .ticks { position: absolute; left: 10px; right: 10px; top: 0; height: 16px;
+  background: repeating-linear-gradient(90deg, var(--text-2) 0 1px, transparent 1px 40px) 0 0 / 100% 16px no-repeat,
+              repeating-linear-gradient(90deg, var(--text-3) 0 1px, transparent 1px 8px) 0 0 / 100% 8px no-repeat; }
+.ruler .ticks.b { top: auto; bottom: 0; transform: scaleY(-1); }
+.ruler .angle { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 13px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; pointer-events: none; }
+.ruler .knob { position: absolute; right: -14px; top: 50%; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; background: var(--accent); box-shadow: 0 4px 10px rgba(94,92,230,.4); cursor: alias; display: grid; place-items: center; color: #fff; font-size: 14px; }
+
+/* ---- Haftnotizen ---- */
+.sticky { position: absolute; width: 176px; min-height: 150px; border-radius: 4px 4px 14px 4px; z-index: 2; transform: rotate(var(--rot, 0deg));
+  box-shadow: 0 2px 4px rgba(0,0,0,.08), 0 12px 28px rgba(20,24,60,.16); display: flex; flex-direction: column; animation: stick .5s var(--spring); }
+@keyframes stick { from { transform: rotate(var(--rot)) scale(.4); opacity: 0; } }
+.sticky.bye { transition: transform .3s ease-in, opacity .3s; transform: rotate(var(--rot)) scale(.5); opacity: 0; }
+.st-head { height: 26px; display: flex; align-items: center; justify-content: space-between; padding: 0 6px; cursor: grab; }
+.st-head button { width: 18px; height: 18px; border-radius: 50%; border: 0; cursor: pointer; background: rgba(0,0,0,.12); color: rgba(0,0,0,.55); font-size: 12px; line-height: 18px; padding: 0; }
+.st-head .st-color { background: conic-gradient(#FFE680, #FFB5C2, #B8E6C9, #B9D7FF, #FFE680); }
+.st-body { flex: 1; padding: 2px 12px 12px; font-size: 14px; line-height: 1.45; color: #2a2a2a; outline: none; }
+</style>
+</head>
+<body>
+
+<div class="stage-bar">
+  <button data-view="library" class="on">Bibliothek</button>
+  <button data-view="editor">Notizbuch</button>
+  <button data-view="board">Icon &amp; Farben</button>
+  <button id="themeBtn">☾ Dunkel</button>
+  <span class="hint">Planet anklicken · „Neu“ → Ordner · im Notizbuch: Leiste am Griff ⋮⋮ verschieben, Lineal, Haftnotiz, Laser</span>
+</div>
+
+<div class="device" id="device">
+<div class="screen" id="screen">
+  <canvas id="stars"></canvas>
+  <div class="toast glass" id="toast"></div>
+
+  <!-- ================= BIBLIOTHEK ================= -->
+  <section class="view active" id="view-library">
+    <div class="library">
+      <aside class="sidebar glass">
+        <div class="brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#icon-a"/></svg><b>EsroNote</b></div>
+        <div class="search">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          Suchen
+        </div>
+        <div class="nav-group">Bibliothek</div>
+        <div class="nav-item sel" data-filter="all">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="3" width="14" height="18" rx="2.5"/><path d="M8 3v18"/></svg>
+          Alle Notizbücher <span class="count" id="countAll"></span></div>
+        <div class="nav-item" data-filter="recent">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+          Zuletzt geöffnet</div>
+        <div class="nav-item" data-filter="fav">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3.5 2.6 5.3 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.3-4.1 5.9-.8z"/></svg>
+          Favoriten <span class="count">2</span></div>
+        <div class="nav-group">Planeten</div>
+        <div id="navFolders"></div>
+        <div class="nav-item" data-filter="trash" style="margin-top:8px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg>
+          Papierkorb</div>
+        <div class="spacer"></div>
+        <div class="sync-pill">
+          <div class="orbit"><div class="ring"></div><div class="planet"></div><div class="sat"></div></div>
+          <div><b style="color:var(--text);font-weight:600">Synchronisiert</b><br>gerade eben</div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="topbar">
+          <div class="capsule glass">
+            <button title="Sortieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M7 5v14M4 16l3 3 3-3M17 19V5M14 8l3-3 3 3"/></svg></button>
+            <button title="Ansicht"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/></svg></button>
+            <button title="Auswählen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></button>
+          </div>
+          <button class="btn-new" id="newBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Neu</button>
+        </div>
+
+        <div class="menu glass" id="newMenu">
+          <button data-new="book"><span class="mi"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M9 3v18"/></svg></span><span>Notizbuch<small>Stift, Papier, PDF</small></span></button>
+          <button data-new="folder"><span class="mi" id="menuPlanet"></span><span>Ordner<small>als neuer Planet</small></span></button>
+        </div>
+
+        <div class="main-scroll">
+          <div class="main-head"><span class="head-planet" id="headPlanet"></span><h1 id="headTitle">Alle Notizbücher</h1><span class="sub" id="headSub"></span></div>
+          <div id="content">
+            <div class="section-title" id="planetTitle">PLANETEN</div>
+            <div class="planets stagger" id="planets"></div>
+            <div class="section-title" id="bookTitle">NOTIZBÜCHER</div>
+            <div class="books stagger" id="books"></div>
+          </div>
+          <div class="empty" id="empty">
+            <svg viewBox="0 0 200 200"><use href="#astronaut"/></svg>
+            <h2>Schwerelos leer</h2>
+            <p>Auf diesem Planeten schwebt noch nichts.<br>Tippe auf „Neu“, um ein Notizbuch anzulegen.</p>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div class="scrim" id="scrim"></div>
+
+    <div class="sheet glass" id="sheetBook">
+      <h3>Neues Notizbuch</h3>
+      <div class="field">Analysis II</div>
+      <div class="section-title">COVER</div>
+      <div class="pick" id="coverPick"></div>
+      <div class="section-title">PAPIER</div>
+      <div class="paper-pick" id="paperPick">
+        <div class="paper"><small>Blanko</small></div>
+        <div class="paper p-lined"><small>Liniert</small></div>
+        <div class="paper p-grid"><small>Kariert</small></div>
+        <div class="paper p-stars on"><small>Sternenraster</small></div>
+      </div>
+      <div class="sheet-actions"><button class="sec" data-close>Abbrechen</button><button class="pri" data-close>Erstellen</button></div>
+    </div>
+
+    <div class="sheet glass" id="sheetFolder">
+      <h3>Neuer Planet</h3>
+      <div class="planet-preview" id="planetPreview"></div>
+      <div class="field">Reisen</div>
+      <div class="section-title">WÄHLE DEINEN PLANETEN</div>
+      <div class="planet-pick" id="planetPick"></div>
+      <div class="sheet-actions"><button class="sec" data-close>Abbrechen</button><button class="pri" data-close>Erstellen</button></div>
+    </div>
+  </section>
+
+  <!-- ================= EDITOR ================= -->
+  <section class="view" id="view-editor">
+    <div class="editor" id="editor">
+      <div class="canvas-wrap">
+        <div class="page" id="page">
+          <canvas id="ink"></canvas>
+          <canvas id="laser"></canvas>
+          <div class="ruler" id="ruler"><div class="ticks"></div><div class="ticks b"></div><span class="angle" id="rulerAngle">0°</span><div class="knob" id="rulerKnob" title="Drehen">↻</div></div>
+        </div>
+      </div>
+
+      <div class="ed-top">
+        <button class="back glass" id="backBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>Bibliothek</button>
+        <div class="title"><span id="edTitle">Analysis II</span><small>Seite 3 von 12</small></div>
+        <div class="capsule glass">
+          <button title="Rückgängig" id="undoBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+          <button title="Wiederholen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+          <button title="Seiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="7" height="9" rx="1.5"/><rect x="13" y="4" width="7" height="9" rx="1.5"/><rect x="4" y="15" width="16" height="5" rx="1.5"/></svg></button>
+          <button title="Teilen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11v8.5h12V11"/></svg></button>
+        </div>
+      </div>
+
+      <div class="thumbs glass">
+        <div class="thumb"><span>1</span></div><div class="thumb"><span>2</span></div><div class="thumb on"><span>3</span></div><div class="thumb"><span>4</span></div><div class="thumb add">+</div>
+      </div>
+
+      <div class="toolbar glass" id="toolbar">
+        <div class="grip" id="grip" title="Leiste verschieben"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="tb-group">
+          <button class="tool on" data-tool="fountain" title="Füller"><svg viewBox="0 0 30 52"><use href="#t-fountain"/></svg></button>
+          <button class="tool" data-tool="ball" title="Kugelschreiber"><svg viewBox="0 0 30 52"><use href="#t-ball"/></svg></button>
+          <button class="tool" data-tool="pencil" title="Bleistift"><svg viewBox="0 0 30 52"><use href="#t-pencil"/></svg></button>
+          <button class="tool" data-tool="marker" title="Textmarker"><svg viewBox="0 0 30 52"><use href="#t-marker"/></svg></button>
+          <button class="tool" data-tool="eraser" title="Radierer"><svg viewBox="0 0 30 52"><use href="#t-eraser"/></svg></button>
+          <button class="tool" data-tool="lasso" title="Lasso"><svg viewBox="0 0 30 52"><use href="#t-lasso"/></svg></button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group">
+          <button class="icon-btn" id="rulerBtn" title="Lineal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2.5" y="8" width="19" height="8" rx="1.6" transform="rotate(-30 12 12)"/><path d="M7.2 13.7l-1-1.7M10 12.1l-1.6-2.8M12.8 10.5l-1-1.7M15.6 8.9l-1.6-2.8" stroke-linecap="round"/></svg></button>
+          <button class="icon-btn" data-tool="sticky" title="Haftnotiz"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4.5 4.5h15v10l-5 5h-10z"/><path d="M19.5 14.5h-5v5"/></svg></button>
+          <button class="icon-btn" data-tool="laser" title="Laserpointer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button>
+          <button class="icon-btn" id="shapeBtn" title="Formen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8.5" cy="8.5" r="4.5"/><rect x="11" y="11" width="9" height="9" rx="1.5"/></svg></button>
+          <button class="icon-btn" title="Text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 6V4.5h14V6M12 4.5v15M9 19.5h6"/></svg></button>
+          <button class="icon-btn" title="Bild"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.7"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></svg></button>
+        </div>
+        <div class="tb-sep"></div>
+        <div class="tb-group" id="swatches"></div>
+        <div class="tb-sep"></div>
+        <div class="tb-group" id="widths"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ICON & FARBEN ================= -->
+  <section class="view" id="view-board">
+    <div style="position:absolute;inset:0;overflow:auto;padding:40px 50px">
+      <h2 style="font-size:28px;letter-spacing:-.02em;margin:0 0 6px">EsroNote – Gestaltung</h2>
+      <p style="color:var(--text-2);margin:0 0 28px;max-width:760px;line-height:1.5">Ruhig, hell, papiernah – mit kleinen Hinweisen auf den Namen: <b>Esro</b>-Note klingt nach <b>Astro</b>naut.
+        Ordner sind <b>Planeten</b>, Unterordner kreisen als <b>Monde</b> um sie.</p>
+      <div style="display:flex;gap:50px;align-items:center;margin-bottom:36px">
+        <div style="text-align:center;font-size:13px;color:var(--text-2)"><svg viewBox="0 0 120 120" style="width:170px;height:170px;filter:drop-shadow(0 16px 28px rgba(20,24,60,.3));display:block;margin-bottom:12px"><use href="#icon-a"/></svg>App-Icon (gewählt: A)</div>
+        <div>
+          <div class="section-title">PLANETEN FÜR ORDNER</div>
+          <div style="display:flex;gap:22px;flex-wrap:wrap;max-width:720px" id="planetGallery"></div>
+        </div>
+      </div>
+      <div class="section-title">FARBEN</div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <div style="width:132px"><div style="height:74px;border-radius:16px;background:#5E5CE6"></div><b style="font-size:13px">Orbit-Indigo</b></div>
+        <div style="width:132px"><div style="height:74px;border-radius:16px;background:#F6A93B"></div><b style="font-size:13px">Visier-Gold</b></div>
+        <div style="width:132px"><div style="height:74px;border-radius:16px;background:#0B0F24"></div><b style="font-size:13px">Tiefraum</b></div>
+        <div style="width:132px"><div style="height:74px;border-radius:16px;background:#F3F4F8;box-shadow:inset 0 0 0 1px var(--sep)"></div><b style="font-size:13px">Mondstaub</b></div>
+        <div style="width:132px"><div style="height:74px;border-radius:16px;background:#FCFBF8;box-shadow:inset 0 0 0 1px var(--sep)"></div><b style="font-size:13px">Papier</b></div>
+      </div>
+    </div>
+  </section>
+</div>
+</div>
+
+<!-- ================= SVG-Symbole ================= -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="spaceGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2B2A7A"/><stop offset="1" stop-color="#0B0F24"/></linearGradient>
+    <symbol id="icon-a" viewBox="0 0 120 120">
+      <rect width="120" height="120" rx="27" fill="url(#spaceGrad)"/>
+      <circle cx="26" cy="24" r="1.2" fill="#fff" opacity=".8"/><circle cx="96" cy="18" r="1" fill="#fff" opacity=".7"/><circle cx="100" cy="96" r="1.3" fill="#fff" opacity=".6"/><circle cx="16" cy="88" r="1" fill="#fff" opacity=".5"/>
+      <circle cx="60" cy="62" r="38" fill="#ECEEF6"/>
+      <rect x="32" y="42" width="56" height="40" rx="20" fill="#FCFBF8"/>
+      <path d="M40 66c6-9 12 4 18-3s10-3 14-7" fill="none" stroke="#5E5CE6" stroke-width="3.4" stroke-linecap="round"/>
+      <circle cx="78" cy="51" r="3" fill="#F6A93B"/>
+    </symbol>
+    <symbol id="astronaut" viewBox="0 0 200 200">
+      <path d="M30 170 C60 150 70 120 92 112" fill="none" stroke="#C9CBD8" stroke-width="3" stroke-dasharray="2 6" stroke-linecap="round"/>
+      <g transform="translate(90 40) rotate(-12)">
+        <rect x="10" y="62" width="60" height="58" rx="22" fill="#F4F5FA" stroke="#D5D8E4" stroke-width="2"/>
+        <rect x="26" y="80" width="28" height="18" rx="5" fill="#E3E5EF"/><circle cx="33" cy="89" r="3" fill="#5E5CE6"/><circle cx="45" cy="89" r="3" fill="#F6A93B"/>
+        <rect x="-6" y="70" width="20" height="40" rx="10" fill="#F4F5FA" stroke="#D5D8E4" stroke-width="2" transform="rotate(22 4 90)"/>
+        <rect x="66" y="66" width="20" height="40" rx="10" fill="#F4F5FA" stroke="#D5D8E4" stroke-width="2" transform="rotate(-30 76 86)"/>
+        <rect x="16" y="112" width="20" height="30" rx="10" fill="#F4F5FA" stroke="#D5D8E4" stroke-width="2"/>
+        <rect x="44" y="112" width="20" height="30" rx="10" fill="#F4F5FA" stroke="#D5D8E4" stroke-width="2"/>
+        <circle cx="40" cy="36" r="34" fill="#F4F5FA" stroke="#D5D8E4" stroke-width="2"/>
+        <rect x="16" y="20" width="48" height="34" rx="17" fill="url(#spaceGrad)"/>
+        <path d="M24 30c4-5 9-7 15-7" stroke="rgba(255,255,255,.55)" stroke-width="3" stroke-linecap="round" fill="none"/>
+        <circle cx="52" cy="42" r="1.4" fill="#fff"/><circle cx="44" cy="46" r="1" fill="#fff"/>
+      </g>
+    </symbol>
+    <symbol id="t-fountain" viewBox="0 0 30 52"><path d="M9 52V22l6-14 6 14v30z" fill="#2A2E45"/><path d="M11 22l4-9 4 9z" fill="#E8C37A"/><rect x="9" y="30" width="12" height="4" fill="#E8C37A"/></symbol>
+    <symbol id="t-ball" viewBox="0 0 30 52"><path d="M10 52V20h10v32z" fill="#5E5CE6"/><path d="M10 20l5-11 5 11z" fill="#E9EAF2"/><circle cx="15" cy="9.5" r="1.5" fill="#333"/></symbol>
+    <symbol id="t-pencil" viewBox="0 0 30 52"><path d="M9 52V22h12v30z" fill="#F6A93B"/><path d="M9 22l6-13 6 13z" fill="#F0D9B5"/><path d="M13 13.5 15 9l2 4.5z" fill="#444"/></symbol>
+    <symbol id="t-marker" viewBox="0 0 30 52"><path d="M8 52V24h14v28z" fill="#F2E15A"/><path d="M10 24v-8h10v8z" fill="#E1CE3C"/><path d="M11 16l2-6h6l-2 6z" fill="#F2E15A"/></symbol>
+    <symbol id="t-eraser" viewBox="0 0 30 52"><rect x="8" y="14" width="14" height="38" rx="4" fill="#F3A6B4"/><rect x="8" y="26" width="14" height="26" fill="#DCDEEA"/></symbol>
+    <symbol id="t-lasso" viewBox="0 0 30 52"><rect x="9" y="26" width="12" height="26" rx="3" fill="#3A3F5C"/><ellipse cx="15" cy="14" rx="10" ry="7" fill="none" stroke="#5E5CE6" stroke-width="2" stroke-dasharray="3 3"/></symbol>
+  </defs>
+</svg>
+
+<script>
+/* ======================================================================
+   PLANETEN – jeder Ordner ist ein Planet. Eigene Entwürfe, per Code gezeichnet.
+   Die Oberfläche "driftet" langsam, das wirkt wie eine Drehung.
+   ====================================================================== */
+const PLANETS = {
+  ring:    { name: "Ringplanet",   base: ["#FFF1CF", "#E2B46E", "#7E5428"], glow: "#F6C77A", feat: "bands", bands: ["#F3D49A", "#D19D5C", "#FBE6BD", "#C48F52"], ring: true },
+  mars:    { name: "Roter Planet", base: ["#FFB890", "#E0603A", "#6E1F12"], glow: "#FF7A50", feat: "craters" },
+  ocean:   { name: "Ozeanwelt",    base: ["#B5EAFF", "#2F8FE0", "#0C2F6B"], glow: "#5CC0FF", feat: "ocean" },
+  gas:     { name: "Gasriese",     base: ["#FFE3C8", "#D98B5F", "#5E2F22"], glow: "#FFB489", feat: "storm", bands: ["#F5C399", "#C98057", "#FFE6CC", "#A9603F", "#EDB186"] },
+  ice:     { name: "Eismond",      base: ["#FFFFFF", "#C4E8F6", "#4F86AA"], glow: "#CFF3FF", feat: "cracks" },
+  lava:    { name: "Lavawelt",     base: ["#6B4646", "#2C181A", "#0E0606"], glow: "#FF6A2A", feat: "lava" },
+  crystal: { name: "Amethyst",     base: ["#EEDDFF", "#9B6BF2", "#2E1670"], glow: "#B48CFF", feat: "facets" },
+};
+let uid = 0;
+function planetSVG(type, size = 96, still = false) {
+  const P = PLANETS[type], id = "pl" + (uid++);
+  const [c1, c2, c3] = P.base;
+  const twice = (s) => s + `<g transform="translate(100 0)">${s}</g>`; // für die Endlos-Drift
+  let feat = "";
+  const rnd = mulberry(type.length * 97 + type.charCodeAt(0));
+  if (P.feat === "bands" || P.feat === "storm") {
+    let y = 14, s = "", i = 0;
+    while (y < 88) { const h = 5 + rnd() * 9; s += `<path d="M0 ${y} q25 ${rnd() * 4 - 2} 50 0 t50 0 v${h} q-25 ${rnd() * 4 - 2} -50 0 t-50 0z" fill="${P.bands[i++ % P.bands.length]}" opacity=".85"/>`; y += h; }
+    if (P.feat === "storm") s += `<ellipse cx="64" cy="60" rx="9" ry="5" fill="#B4452E" opacity=".85"/><ellipse cx="64" cy="60" rx="5" ry="2.6" fill="#E07A55"/>`;
+    feat = twice(s);
+  } else if (P.feat === "craters") {
+    let s = ""; for (let i = 0; i < 9; i++) { const x = rnd() * 100, y = 22 + rnd() * 56, r = 2 + rnd() * 5; s += `<circle cx="${x}" cy="${y}" r="${r}" fill="#8E2F1C" opacity=".45"/><circle cx="${x - r * .25}" cy="${y - r * .25}" r="${r * .7}" fill="#F08A62" opacity=".35"/>`; }
+    s += `<path d="M0 30 q50 6 100 0" stroke="#FFD2B8" stroke-width="3" opacity=".25" fill="none"/>`;
+    feat = twice(s);
+  } else if (P.feat === "ocean") {
+    let s = `<path d="M8 46c8-8 20-6 24 2s-6 16 4 20 14-4 12-12" fill="#3FBF9A" opacity=".8"/><path d="M60 30c10-4 22 2 20 10s-12 4-16 10" fill="#3FBF9A" opacity=".75"/>`;
+    for (let i = 0; i < 6; i++) s += `<ellipse cx="${rnd() * 100}" cy="${20 + rnd() * 60}" rx="${8 + rnd() * 14}" ry="${1.5 + rnd() * 2}" fill="#fff" opacity=".55"/>`;
+    feat = twice(s);
+  } else if (P.feat === "cracks") {
+    let s = ""; for (let i = 0; i < 7; i++) { const x = rnd() * 100, y = 20 + rnd() * 60; s += `<path d="M${x} ${y} l${6 + rnd() * 8} ${rnd() * 8 - 4} l${4 + rnd() * 6} ${rnd() * 10 - 5}" stroke="#7FB5D6" stroke-width="1.2" fill="none" opacity=".8"/>`; }
+    feat = twice(s);
+  } else if (P.feat === "lava") {
+    let s = ""; for (let i = 0; i < 8; i++) { const x = rnd() * 100, y = 18 + rnd() * 64; s += `<path d="M${x} ${y} q${4 + rnd() * 6} ${rnd() * 8 - 4} ${10 + rnd() * 8} ${rnd() * 6 - 3} t${8 + rnd() * 6} ${rnd() * 6 - 3}" stroke="#FF8A3A" stroke-width="${1.2 + rnd() * 1.6}" fill="none" stroke-linecap="round"/>`; }
+    feat = `<g class="lava-glow">${twice(s)}</g>`;
+  } else if (P.feat === "facets") {
+    let s = ""; for (let i = 0; i < 7; i++) { const x = rnd() * 100, y = 16 + rnd() * 66; s += `<path d="M${x} ${y} l7 -9 l7 9 l-7 9z" fill="#fff" opacity="${.1 + rnd() * .25}"/>`; }
+    feat = twice(s);
+  }
+  const ringBack = P.ring ? `<g transform="rotate(-18 50 50)"><ellipse cx="50" cy="50" rx="49" ry="12" fill="none" stroke="url(#${id}r)" stroke-width="6" opacity=".9"/></g>` : "";
+  const ringFront = P.ring ? `<g transform="rotate(-18 50 50)"><path d="M1 50 A49 12 0 0 0 99 50" fill="none" stroke="url(#${id}r)" stroke-width="6"/><path d="M5 50 A45 10 0 0 0 95 50" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="1"/></g>` : "";
+  const speed = { ring: 60, mars: 45, ocean: 38, gas: 30, ice: 70, lava: 55, crystal: 65 }[type];
+  return `<svg class="planet-svg" viewBox="0 0 100 100" width="${size}" height="${size}">
+    <defs>
+      <radialGradient id="${id}b" cx="36%" cy="32%" r="72%"><stop offset="0" stop-color="${c1}"/><stop offset=".55" stop-color="${c2}"/><stop offset="1" stop-color="${c3}"/></radialGradient>
+      <radialGradient id="${id}s" cx="34%" cy="30%" r="80%"><stop offset=".5" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".55"/></radialGradient>
+      <radialGradient id="${id}g"><stop offset=".6" stop-color="${P.glow}" stop-opacity=".55"/><stop offset="1" stop-color="${P.glow}" stop-opacity="0"/></radialGradient>
+      <linearGradient id="${id}r" x1="0" x2="1"><stop offset="0" stop-color="#E9D2A0"/><stop offset=".5" stop-color="#FFF3D6"/><stop offset="1" stop-color="#B98E55"/></linearGradient>
+      <clipPath id="${id}c"><circle cx="50" cy="50" r="33"/></clipPath>
+    </defs>
+    <circle cx="50" cy="50" r="44" fill="url(#${id}g)"/>
+    ${ringBack}
+    <circle cx="50" cy="50" r="33" fill="url(#${id}b)"/>
+    <g clip-path="url(#${id}c)"><g class="${still ? "" : "surface"}" style="--speed:${speed}s">${feat}</g></g>
+    <circle cx="50" cy="50" r="33" fill="url(#${id}s)"/>
+    <ellipse cx="40" cy="36" rx="12" ry="7" fill="#fff" opacity=".18" transform="rotate(-30 40 36)"/>
+    <circle cx="50" cy="50" r="32.5" fill="none" stroke="rgba(255,255,255,.35)" stroke-width=".8"/>
+    ${ringFront}
+  </svg>`;
+}
+function mulberry(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+/* ====================== Daten ====================== */
+const folders = [
+  { id: "uni", name: "Uni", planet: "ring", moons: [{ id: "mathe", name: "Mathe", planet: "ice" }, { id: "physik", name: "Physik", planet: "mars" }] },
+  { id: "privat", name: "Privat", planet: "ocean", moons: [] },
+  { id: "reisen", name: "Reisen", planet: "gas", moons: [] },
+  { id: "empty", name: "Projekte", planet: "lava", moons: [] },
+];
+const books = [
+  { t: "Analysis II", m: "Heute, 09:41", c: "c-nebula", f: "mathe", art: "stars", fav: true },
+  { t: "Experimentalphysik", m: "Gestern", c: "c-ink", f: "physik", art: "patch" },
+  { t: "Lineare Algebra", m: "Mo", c: "c-sky", f: "mathe", art: "lines", light: true },
+  { t: "Tagebuch", m: "Heute", c: "c-sand", f: "privat", art: "lines", light: true, fav: true },
+  { t: "Rezepte", m: "12. Dez", c: "c-coral", f: "privat" },
+  { t: "Skizzen", m: "3. Dez", c: "c-sage", f: "privat", art: "patch" },
+  { t: "Numerik", m: "28. Nov", c: "c-mars", f: "physik", art: "patch" },
+  { t: "Seminar", m: "20. Nov", c: "c-sky", f: "uni", light: true },
+  { t: "Japan 2027", m: "2. Nov", c: "c-nebula", f: "reisen", art: "stars" },
+];
+const allFolders = folders.flatMap(f => [f, ...f.moons]);
+const findFolder = id => allFolders.find(f => f.id === id);
+const parentOf = id => folders.find(f => f.moons.some(m => m.id === id));
+const booksIn = id => { const f = folders.find(x => x.id === id); const ids = f ? [f.id, ...f.moons.map(m => m.id)] : [id]; return books.filter(b => ids.includes(b.f)); };
+
+/* ====================== Allgemein ====================== */
+const $ = s => document.querySelector(s);
+const views = { library: "view-library", editor: "view-editor", board: "view-board" };
+function show(name) {
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === views[name]));
+  document.querySelectorAll(".stage-bar [data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
+  if (name === "editor") { sizeInk(); requestAnimationFrame(() => dock(dockSide, false)); }
+}
+document.querySelectorAll(".stage-bar [data-view]").forEach(b => b.onclick = () => show(b.dataset.view));
+function fit() { const s = Math.min((innerWidth - 30) / 1180, (innerHeight - 70) / 820, 1); const d = $("#device"); d.style.transform = `scale(${s})`; d.style.marginBottom = `${(s - 1) * 820}px`; }
+addEventListener("resize", fit); fit();
+const scaleK = () => $("#screen").getBoundingClientRect().width / 1152;
+const themeBtn = $("#themeBtn");
+themeBtn.onclick = () => { const dark = $("#screen").classList.toggle("dark"); themeBtn.textContent = dark ? "☀︎ Hell" : "☾ Dunkel"; };
+const toast = (msg) => { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); };
+
+/* ====================== Bibliothek ====================== */
+function coverHTML(b) {
+  const col = b.light ? "#2a2e45" : "#fff";
+  const art = b.art === "stars" ? '<div class="art"></div>' : b.art === "patch" ? `<div class="patch" style="color:${col}"></div>` : b.art === "lines" ? `<div class="lines" style="color:${col}"></div>` : "";
+  return `<div class="cover ${b.c} ${b.light ? "light" : ""}">${art}<div class="label">${b.t}</div></div>`;
+}
+function tileHTML(f, i, moonish = false) {
+  const n = booksIn(f.id).length, moons = f.moons || [];
+  const orbits = moons.map((m, k) => `<div class="moon-orbit" style="inset:${-2 - k * 12}px;--d:${14 + k * 7}s;animation-delay:-${k * 5}s"><div class="moon" style="animation-delay:-${k * 5}s">${planetSVG(m.planet, 18, true)}</div></div>`).join("");
+  const sub = `${n} Notizbuch${n === 1 ? "" : "er"}` + (moons.length ? ` · ${moons.length} Mond${moons.length === 1 ? "" : "e"}` : "");
+  return `<div class="planet-tile ${moonish ? "moonish" : ""}" data-folder="${f.id}" style="animation-delay:${i * 55}ms;--tint:${PLANETS[f.planet].glow}">
+    <div class="stage">${orbits}${planetSVG(f.planet, moonish ? 70 : 96)}</div><b>${f.name}</b><span>${sub}</span></div>`;
+}
+function buildNav() {
+  $("#navFolders").innerHTML = folders.map(f => `
+    <div class="nav-item" data-filter="${f.id}"><span class="mini">${planetSVG(f.planet, 24, true)}</span>${f.name}<span class="count">${booksIn(f.id).length}</span></div>
+    ${f.moons.map(m => `<div class="nav-item child" data-filter="${m.id}"><span class="mini">${planetSVG(m.planet, 18, true)}</span>${m.name}<span class="count">${booksIn(m.id).length}</span></div>`).join("")}`).join("");
+  $("#countAll").textContent = books.length;
+  document.querySelectorAll(".nav-item").forEach(n => n.onclick = () => select(n.dataset.filter));
+}
+let current = "all";
+function render(filter) {
+  current = filter;
+  const folder = findFolder(filter);
+  let list, tiles = [], tileTitle = "PLANETEN", moonish = false;
+  if (filter === "all") { list = books; tiles = folders; }
+  else if (filter === "fav") list = books.filter(b => b.fav);
+  else if (filter === "recent") list = books.slice(0, 4);
+  else if (filter === "trash") list = [];
+  else { list = books.filter(b => b.f === filter); tiles = folder.moons || []; tileTitle = "MONDE"; moonish = true; }
+
+  const titles = { all: "Alle Notizbücher", fav: "Favoriten", recent: "Zuletzt geöffnet", trash: "Papierkorb" };
+  $("#headTitle").textContent = folder ? folder.name : titles[filter];
+  const parent = parentOf(filter);
+  $("#headSub").textContent = (parent ? `Mond von ${parent.name} · ` : "") + `${folder ? booksIn(filter).length : list.length} Notizbücher`;
+  $("#headPlanet").innerHTML = folder ? planetSVG(folder.planet, 56) : "";
+
+  $("#planetTitle").textContent = tileTitle;
+  $("#planetTitle").style.display = $("#planets").style.display = tiles.length ? "" : "none";
+  $("#planets").innerHTML = tiles.map((f, i) => tileHTML(f, i, moonish)).join("");
+  $("#planets").querySelectorAll(".planet-tile").forEach(el => el.onclick = () => flyIntoPlanet(el));
+
+  $("#bookTitle").style.display = list.length ? "" : "none";
+  $("#books").innerHTML = list.map((b, i) => `<div class="book" data-i="${books.indexOf(b)}" style="animation-delay:${(tiles.length ? 160 : 0) + i * 50}ms">${coverHTML(b)}<div class="title">${b.t}</div><div class="meta">${b.m}</div></div>`).join("");
+  $("#books").querySelectorAll(".book").forEach(el => el.onclick = () => openBook(el));
+
+  const empty = list.length === 0 && tiles.length === 0;
+  $("#content").style.display = empty ? "none" : "";
+  $("#empty").classList.toggle("show", empty);
+  if (empty) $("#empty h2").textContent = filter === "trash" ? "Alles aufgeräumt" : "Schwerelos leer";
+}
+function select(filter) {
+  document.querySelectorAll(".nav-item").forEach(n => n.classList.toggle("sel", n.dataset.filter === filter));
+  render(filter);
+}
+/* In einen Planeten hineinfliegen */
+function flyIntoPlanet(tile) {
+  const svg = tile.querySelector(".stage > .planet-svg");
+  const scr = $("#screen").getBoundingClientRect(), r = svg.getBoundingClientRect(), k = scaleK();
+  const fly = svg.cloneNode(true);
+  Object.assign(fly.style, { position: "absolute", left: (r.left - scr.left) / k + "px", top: (r.top - scr.top) / k + "px", width: r.width / k + "px", height: r.height / k + "px", zIndex: 40, pointerEvents: "none" });
+  $("#screen").appendChild(fly);
+  fly.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(9) rotate(-25deg)", opacity: 0 }], { duration: 650, easing: "cubic-bezier(.5,0,.2,1)", fill: "forwards" }).onfinish = () => fly.remove();
+  setTimeout(() => select(tile.dataset.folder), 260);
+}
+buildNav(); render("all");
+
+/* Zoom vom Cover ins Notizbuch */
+function openBook(el) {
+  const cover = el.querySelector(".cover"), scr = $("#screen").getBoundingClientRect(), r = cover.getBoundingClientRect(), k = scaleK();
+  const fly = cover.cloneNode(true);
+  const L = (r.left - scr.left) / k, T = (r.top - scr.top) / k, W = r.width / k, H = r.height / k;
+  Object.assign(fly.style, { position: "absolute", zIndex: 40, left: L + "px", top: T + "px", width: W + "px", height: H + "px", transformOrigin: "top left", pointerEvents: "none" });
+  $("#screen").appendChild(fly);
+  $("#edTitle").textContent = books[+el.dataset.i].t;
+  const tx = 1152 / 2 - 300 + 55, ty = 84;
+  fly.animate([{ transform: "none" }, { transform: `translate(${tx - L}px, ${ty - T}px) scale(${600 / W}, ${848 / H})`, borderRadius: "1px" }],
+    { duration: 520, easing: "cubic-bezier(.3,.9,.2,1)", fill: "forwards" }).onfinish = () => {
+      show("editor");
+      fly.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: "forwards" }).onfinish = () => fly.remove();
+    };
+}
+$("#backBtn").onclick = () => {
+  $("#editor").animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(.94)", opacity: 0 }], { duration: 260, easing: "ease-in" }).onfinish = () => {
+    show("library");
+    $("#view-library .library").animate([{ transform: "scale(1.03)", opacity: 0 }, { transform: "scale(1)", opacity: 1 }], { duration: 420, easing: "cubic-bezier(.2,.8,.2,1)" });
+  };
+};
+
+/* Menü "Neu" und Sheets */
+$("#menuPlanet").innerHTML = planetSVG("ring", 30, true);
+const menu = $("#newMenu"), scrim = $("#scrim");
+$("#newBtn").onclick = (e) => { e.stopPropagation(); menu.classList.toggle("show"); };
+document.addEventListener("click", () => menu.classList.remove("show"));
+function openSheet(id) { menu.classList.remove("show"); $(id).classList.add("show"); scrim.classList.add("show"); }
+function closeSheets() { document.querySelectorAll(".sheet").forEach(s => s.classList.remove("show")); scrim.classList.remove("show"); }
+menu.querySelector('[data-new="book"]').onclick = () => openSheet("#sheetBook");
+menu.querySelector('[data-new="folder"]').onclick = () => openSheet("#sheetFolder");
+scrim.onclick = closeSheets;
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = closeSheets);
+
+["c-nebula", "c-ink", "c-sky", "c-sand", "c-sage", "c-coral", "c-mars"].forEach((c, i) => {
+  const d = document.createElement("div"); d.className = `cover ${c}` + (i === 0 ? " on" : "");
+  if (c === "c-nebula") d.innerHTML = '<div class="art"></div>';
+  d.onclick = () => { $("#coverPick").querySelectorAll(".cover").forEach(x => x.classList.remove("on")); d.classList.add("on"); };
+  $("#coverPick").appendChild(d);
+});
+document.querySelectorAll("#paperPick .paper").forEach(p => p.onclick = () => { document.querySelectorAll("#paperPick .paper").forEach(x => x.classList.remove("on")); p.classList.add("on"); });
+
+const pick = $("#planetPick");
+function previewPlanet(type) { $("#planetPreview").innerHTML = planetSVG(type, 140); }
+Object.entries(PLANETS).forEach(([key, P], i) => {
+  const d = document.createElement("div"); d.className = "pp" + (i === 3 ? " on" : "");
+  d.innerHTML = planetSVG(key, 54, true) + P.name;
+  d.onclick = () => { pick.querySelectorAll(".pp").forEach(x => x.classList.remove("on")); d.classList.add("on"); previewPlanet(key); };
+  pick.appendChild(d);
+});
+const custom = document.createElement("div"); custom.className = "pp custom";
+custom.innerHTML = '<div class="ring-add">+</div>Eigener<span class="badge">BALD</span>';
+custom.onclick = () => toast("Eigene Planeten gestalten (Farben, Ringe, Monde) – kommt später");
+pick.appendChild(custom);
+previewPlanet("gas");
+$("#planetGallery").innerHTML = Object.entries(PLANETS).map(([k, P]) => `<div style="text-align:center;font-size:12.5px;color:var(--text-2)">${planetSVG(k, 86)}${P.name}</div>`).join("");
+
+/* ====================== Sternenhimmel ====================== */
+(function stars() {
+  const c = $("#stars"), ctx = c.getContext("2d"); c.width = 2304; c.height = 1584;
+  const s = Array.from({ length: 170 }, () => ({ x: Math.random() * c.width, y: Math.random() * c.height, r: Math.random() * 1.6 + .3, p: Math.random() * 6.28, v: .2 + Math.random() * .6 }));
+  (function tick(t) {
+    if ($("#screen").classList.contains("dark")) {
+      ctx.clearRect(0, 0, c.width, c.height); ctx.fillStyle = "#fff";
+      for (const st of s) { ctx.globalAlpha = .35 + .45 * Math.sin(t / 1000 * st.v + st.p); ctx.beginPath(); ctx.arc(st.x, (st.y + t * .004 * st.v) % c.height, st.r, 0, 6.28); ctx.fill(); }
+    }
+    requestAnimationFrame(tick);
+  })(0);
+})();
+
+/* ======================================================================
+   WERKZEUGLEISTE – am Griff ziehen, loslassen → dockt am nächsten Rand an.
+   Links/rechts wird sie automatisch senkrecht (zwei Spalten).
+   ====================================================================== */
+const tb = $("#toolbar"), editorEl = $("#editor");
+let dockSide = "bottom";
+function dock(side, animate = true) {
+  dockSide = side;
+  tb.classList.toggle("vertical", side === "left" || side === "right");
+  const W = editorEl.clientWidth, H = editorEl.clientHeight, w = tb.offsetWidth, h = tb.offsetHeight;
+  const pos = { bottom: [(W - w) / 2 + 50, H - h - 20], top: [(W - w) / 2 + 50, 74], left: [112, (H - h) / 2 + 30], right: [W - w - 14, (H - h) / 2 + 30] }[side];
+  tb.style.transition = animate ? "left .6s var(--spring), top .6s var(--spring)" : "none";
+  tb.style.left = pos[0] + "px"; tb.style.top = pos[1] + "px";
+}
+$("#grip").addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const grip = e.currentTarget; grip.setPointerCapture(e.pointerId);
+  const k = scaleK(), sx = e.clientX, sy = e.clientY, l0 = tb.offsetLeft, t0 = tb.offsetTop;
+  tb.style.transition = "none"; tb.classList.add("dragging");
+  const move = ev => { tb.style.left = l0 + (ev.clientX - sx) / k + "px"; tb.style.top = t0 + (ev.clientY - sy) / k + "px"; };
+  const up = () => {
+    grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); tb.classList.remove("dragging");
+    const W = editorEl.clientWidth, H = editorEl.clientHeight, cx = tb.offsetLeft + tb.offsetWidth / 2, cy = tb.offsetTop + tb.offsetHeight / 2;
+    const d = { left: cx / W, right: (W - cx) / W, top: cy / H, bottom: (H - cy) / H };
+    dock(Object.entries(d).sort((a, b) => a[1] - b[1])[0][0]);
+  };
+  grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
+});
+
+/* ====================== Werkzeuge ====================== */
+const tools = {
+  fountain: { w: 2.6, thin: .75, alpha: 1 },
+  ball: { w: 2.0, thin: .15, alpha: 1 },
+  pencil: { w: 1.8, thin: .3, alpha: .72, grain: true },
+  marker: { w: 14, thin: 0, alpha: .32, flat: true },
+};
+const colors = ["#111320", "#2F55D4", "#D2443C", "#2E8B57", "#8A5CF6"];
+let tool = "fountain", lastPen = "fountain", color = colors[0], sizeMul = 1;
+const strokes = [];
+colors.forEach((c, i) => {
+  const b = document.createElement("button"); b.className = "swatch" + (i === 0 ? " on" : ""); b.style.background = c; b.style.color = c;
+  b.onclick = () => { $("#swatches").querySelectorAll(".swatch").forEach(x => x.classList.remove("on")); b.classList.add("on"); color = c; };
+  $("#swatches").appendChild(b);
+});
+[.7, 1, 1.6].forEach((m, i) => {
+  const b = document.createElement("button"); b.className = "width" + (i === 1 ? " on" : ""); b.innerHTML = `<i style="width:${4 + i * 4}px;height:${4 + i * 4}px"></i>`;
+  b.onclick = () => { $("#widths").querySelectorAll(".width").forEach(x => x.classList.remove("on")); b.classList.add("on"); sizeMul = m; };
+  $("#widths").appendChild(b);
+});
+function setTool(t) {
+  tool = t; if (tools[t]) lastPen = t;
+  document.querySelectorAll("[data-tool]").forEach(x => x.classList.toggle("on", x.dataset.tool === t));
+  $("#ink").style.cursor = t === "sticky" ? "copy" : t === "laser" ? "none" : "crosshair";
+}
+document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => {
+  setTool(b.dataset.tool);
+  if (tool === "lasso") toast("Lasso: auswählen, verschieben, skalieren – kommt in der App");
+  if (tool === "sticky") toast("Auf die Seite tippen, um eine Haftnotiz anzukleben");
+  if (tool === "laser") toast("Laserpointer: zeigen, ohne zu schreiben – die Spur verblasst");
+});
+$("#shapeBtn").onclick = () => toast("Formen: Linie am Ende kurz halten → wird gerade Linie, Kreis oder Rechteck");
+$("#undoBtn").onclick = () => { strokes.pop(); redraw(); };
+
+/* ---- Lineal ---- */
+const ruler = $("#ruler"), R = { x: 300, y: 430, a: -12, on: false };
+function placeRuler() { ruler.style.transform = `translate(${R.x - 260}px, ${R.y - 30}px) rotate(${R.a}deg)`; $("#rulerAngle").textContent = `${Math.round(((-R.a % 360) + 360) % 360)}°`; }
+$("#rulerBtn").onclick = () => { R.on = !R.on; ruler.classList.toggle("show", R.on); $("#rulerBtn").classList.toggle("on", R.on); placeRuler(); if (R.on) toast("Lineal: ziehen zum Verschieben, ↻ zum Drehen, Mausrad dreht in 1°-Schritten"); };
+const pageXY = e => { const r = $("#page").getBoundingClientRect(), k = 600 / r.width; return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }; };
+ruler.addEventListener("pointerdown", e => {
+  if (e.target.id === "rulerKnob") return;
+  e.stopPropagation(); ruler.setPointerCapture(e.pointerId); ruler.style.cursor = "grabbing";
+  const p0 = pageXY(e), x0 = R.x, y0 = R.y;
+  const move = ev => { const p = pageXY(ev); R.x = x0 + p.x - p0.x; R.y = y0 + p.y - p0.y; placeRuler(); };
+  const up = () => { ruler.removeEventListener("pointermove", move); ruler.removeEventListener("pointerup", up); ruler.style.cursor = ""; };
+  ruler.addEventListener("pointermove", move); ruler.addEventListener("pointerup", up);
+});
+$("#rulerKnob").addEventListener("pointerdown", e => {
+  e.stopPropagation(); const knob = e.currentTarget; knob.setPointerCapture(e.pointerId);
+  const move = ev => { const p = pageXY(ev); R.a = Math.atan2(p.y - R.y, p.x - R.x) * 180 / Math.PI; placeRuler(); };
+  const up = () => { knob.removeEventListener("pointermove", move); knob.removeEventListener("pointerup", up); };
+  knob.addEventListener("pointermove", move); knob.addEventListener("pointerup", up);
+});
+ruler.addEventListener("wheel", e => { e.preventDefault(); R.a += Math.sign(e.deltaY); placeRuler(); }, { passive: false });
+ruler.addEventListener("dblclick", () => { R.a = 0; placeRuler(); });
+/* Beginnt ein Strich nah an einer Linealkante, läuft er exakt an ihr entlang. */
+function rulerSnap(p) {
+  if (!R.on) return null;
+  const a = R.a * Math.PI / 180, d = { x: Math.cos(a), y: Math.sin(a) }, n = { x: -Math.sin(a), y: Math.cos(a) };
+  const rx = p.x - R.x, ry = p.y - R.y, along = rx * d.x + ry * d.y, across = rx * n.x + ry * n.y;
+  if (Math.abs(along) > 270) return null;
+  for (const edge of [-32, 32]) if (Math.abs(across - edge) < 24) return { d, n, edge: edge + Math.sign(edge) * 1.5 };
+  return null;
+}
+const project = (p, s) => { const along = (p.x - R.x) * s.d.x + (p.y - R.y) * s.d.y; return { x: R.x + s.d.x * along + s.n.x * s.edge, y: R.y + s.d.y * along + s.n.y * s.edge, p: p.p }; };
+
+/* ---- Haftnotizen ---- */
+const stickyColors = ["#FFE680", "#FFC2CD", "#BDEBCF", "#C4DCFF"];
+function addSticky(x, y, text = "") {
+  const n = document.createElement("div"); n.className = "sticky";
+  let ci = 0; n.style.background = stickyColors[0];
+  n.style.left = Math.min(410, Math.max(6, x - 88)) + "px"; n.style.top = Math.max(6, y - 14) + "px";
+  n.style.setProperty("--rot", (Math.random() * 5 - 2.5).toFixed(1) + "deg");
+  n.innerHTML = `<div class="st-head"><button class="st-color" title="Farbe"></button><button class="st-del" title="Entfernen">×</button></div><div class="st-body" contenteditable="true">${text}</div>`;
+  $("#page").appendChild(n);
+  n.querySelector(".st-color").onclick = () => { ci = (ci + 1) % stickyColors.length; n.style.background = stickyColors[ci]; };
+  n.querySelector(".st-del").onclick = () => { n.classList.add("bye"); setTimeout(() => n.remove(), 300); };
+  const head = n.querySelector(".st-head");
+  head.addEventListener("pointerdown", e => {
+    if (e.target.tagName === "BUTTON") return;
+    head.setPointerCapture(e.pointerId); const p0 = pageXY(e), l0 = n.offsetLeft, t0 = n.offsetTop;
+    const move = ev => { const p = pageXY(ev); n.style.left = l0 + p.x - p0.x + "px"; n.style.top = t0 + p.y - p0.y + "px"; };
+    const up = () => { head.removeEventListener("pointermove", move); head.removeEventListener("pointerup", up); };
+    head.addEventListener("pointermove", move); head.addEventListener("pointerup", up);
+  });
+  if (!text) setTimeout(() => n.querySelector(".st-body").focus(), 60);
+}
+
+/* ---- Laserpointer ---- */
+const laser = $("#laser"), lctx = laser.getContext("2d"); let laserPts = [], laserRun = false;
+function laserLoop() {
+  const now = performance.now(); laserPts = laserPts.filter(q => now - q.t < 700);
+  lctx.clearRect(0, 0, 600, 848);
+  for (let i = 1; i < laserPts.length; i++) {
+    const a = laserPts[i - 1], b = laserPts[i], age = 1 - (now - b.t) / 700;
+    lctx.strokeStyle = `rgba(255,59,48,${age})`; lctx.lineWidth = 4 * age + 1; lctx.lineCap = "round";
+    lctx.shadowColor = "rgba(255,59,48,.8)"; lctx.shadowBlur = 10;
+    lctx.beginPath(); lctx.moveTo(a.x, a.y); lctx.lineTo(b.x, b.y); lctx.stroke();
+  }
+  if (laserPts.length) { const h = laserPts[laserPts.length - 1]; lctx.fillStyle = "#FF3B30"; lctx.beginPath(); lctx.arc(h.x, h.y, 5, 0, 6.28); lctx.fill(); }
+  if (laserPts.length) requestAnimationFrame(laserLoop); else laserRun = false;
+}
+
+/* ====================== Tinte ====================== */
+const ink = $("#ink"), ictx = ink.getContext("2d");
+function sizeInk() { for (const c of [ink, laser]) { c.width = 1200; c.height = 1696; c.getContext("2d").setTransform(2, 0, 0, 2, 0, 0); } redraw(); }
+function outline(pts, cfg, size) {
+  const w = pts.map((p, i) => {
+    const prev = pts[Math.max(0, i - 1)], speed = Math.hypot(p.x - prev.x, p.y - prev.y);
+    const thin = 1 - Math.min(1, speed / 18) * cfg.thin;
+    const taper = Math.min(1, (i + 1) / 4, (pts.length - i) / 4);
+    return cfg.w * size * thin * (0.6 + p.p * 0.8) * (cfg.flat ? 1 : Math.max(.35, taper));
+  });
+  const ws = w.map((_, i) => (w[Math.max(0, i - 1)] + w[i] * 2 + w[Math.min(w.length - 1, i + 1)]) / 4);
+  const left = [], right = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    let nx = -(b.y - a.y), ny = b.x - a.x; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+    left.push([pts[i].x + nx * ws[i] / 2, pts[i].y + ny * ws[i] / 2]); right.push([pts[i].x - nx * ws[i] / 2, pts[i].y - ny * ws[i] / 2]);
+  }
+  return left.concat(right.reverse());
+}
+function smooth(pts) { if (pts.length < 3) return pts; return pts.map((p, i) => { const a = pts[Math.max(0, i - 1)], c = pts[Math.min(pts.length - 1, i + 1)]; return { x: (a.x + p.x * 2 + c.x) / 4, y: (a.y + p.y * 2 + c.y) / 4, p: p.p }; }); }
+function drawStroke(s) {
+  const cfg = tools[s.tool], pts = s.ruled ? s.pts : smooth(smooth(s.pts));
+  if (pts.length < 2) return;
+  ictx.save(); ictx.globalAlpha = cfg.alpha; if (cfg.flat) ictx.globalCompositeOperation = "multiply"; ictx.fillStyle = s.color;
+  const o = outline(pts, cfg, s.size);
+  ictx.beginPath(); ictx.moveTo(o[0][0], o[0][1]);
+  for (let i = 1; i < o.length - 1; i++) ictx.quadraticCurveTo(o[i][0], o[i][1], (o[i][0] + o[i + 1][0]) / 2, (o[i][1] + o[i + 1][1]) / 2);
+  ictx.closePath(); ictx.fill();
+  if (cfg.grain) { ictx.globalCompositeOperation = "destination-out"; ictx.globalAlpha = .35; for (const p of pts) ictx.fillRect(p.x + (Math.random() - .5) * 2, p.y + (Math.random() - .5) * 2, .8, .8); }
+  ictx.restore();
+}
+function redraw() { ictx.clearRect(0, 0, 600, 848); strokes.forEach(drawStroke); }
+let cur = null;
+ink.addEventListener("pointerdown", e => {
+  ink.setPointerCapture(e.pointerId);
+  const p = { ...pageXY(e), p: e.pressure || .5 };
+  if (tool === "sticky") { addSticky(p.x, p.y); setTool(lastPen); return; }
+  if (tool === "laser") { cur = { laser: true }; laserPts.push({ ...p, t: performance.now() }); if (!laserRun) { laserRun = true; laserLoop(); } return; }
+  if (tool === "eraser") { erase(p); cur = { erasing: true }; return; }
+  if (tool === "lasso") return;
+  const snap = rulerSnap(p);
+  cur = { tool, color, size: sizeMul, pts: [snap ? project(p, snap) : p], snap, ruled: !!snap }; strokes.push(cur);
+});
+ink.addEventListener("pointermove", e => {
+  if (!cur) return;
+  for (const ev of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) {
+    const p = { ...pageXY(ev), p: ev.pressure || .5 };
+    if (cur.laser) laserPts.push({ ...p, t: performance.now() });
+    else if (cur.erasing) erase(p);
+    else cur.pts.push(cur.snap ? project(p, cur.snap) : p);
+  }
+  if (!cur.laser) redraw();
+});
+addEventListener("pointerup", () => { cur = null; });
+function erase(p) { for (let i = strokes.length - 1; i >= 0; i--) if (strokes[i].pts.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 10)) strokes.splice(i, 1); redraw(); }
+
+(function sample() {
+  const mk = (tool, color, fn, n = 60) => strokes.push({ tool, color, size: 1, pts: Array.from({ length: n }, (_, i) => ({ ...fn(i / (n - 1)), p: .5 })) });
+  mk("marker", "#F2E15A", t => ({ x: 62 + t * 196, y: 96 }), 30);
+  mk("fountain", "#111320", t => ({ x: 64 + t * 190, y: 96 + Math.sin(t * 38) * 9 * (1 - Math.abs(t - .5)) }), 140);
+  mk("fountain", "#2F55D4", t => ({ x: 64 + t * 360, y: 160 + Math.sin(t * 52) * 6 }), 170);
+  mk("fountain", "#2F55D4", t => ({ x: 64 + t * 300, y: 196 + Math.sin(t * 46 + 1) * 6 }), 150);
+  mk("ball", "#D2443C", t => ({ x: 380 + Math.cos(t * 6.3) * 46, y: 300 + Math.sin(t * 6.3) * 30 }), 80);
+})();
+sizeInk();
+addSticky(400, 560, "Klausur: 14. Feb<br>Kapitel 3–5 üben!");
+
+/* Direktlinks zum Prüfen: #editor, #board, #dark, #folder, #uni, #vertical, #ruler */
+const h = location.hash;
+if (h.includes("dark")) themeBtn.click();
+if (h.includes("board")) show("board");
+if (h.includes("uni")) select("uni");
+if (h.includes("folder")) openSheet("#sheetFolder");
+if (h.includes("editor")) { show("editor"); if (h.includes("vertical")) setTimeout(() => dock("left", false), 50); if (h.includes("ruler")) $("#rulerBtn").click(); }
+</script>
+</body>
+</html>

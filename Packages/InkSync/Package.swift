@@ -17,7 +17,7 @@ let package = Package(
     dependencies: [
         .package(path: "../InkCore"),
         // "upToNextMinor": 2.55.x-Bugfixes ja, neue Minor-Versionen erst nach
-        // bewusstem Update. Package.resolved committen, damit E und F exakt
+        // bewusstem Update. Package.resolved committen, damit alle Hüllen exakt
         // dieselbe Version bauen.
         .package(url: "https://github.com/supabase/supabase-swift.git", .upToNextMinor(from: "2.55.6")),
     ],

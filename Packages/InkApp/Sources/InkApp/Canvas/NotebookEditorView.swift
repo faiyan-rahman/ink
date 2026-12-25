@@ -327,6 +327,7 @@ extension PenKind {
     /// Reihenfolge in der Auswahl – der normale Stift zuerst.
     static let pickerOrder: [PenKind] = [.ballpoint, .fountain, .pencil, .highlighter]
 }
+
 extension InkColor {
     init(_ color: Color) {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

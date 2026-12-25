@@ -11,7 +11,7 @@ Shells/Xcode/*.xcodeproj
 /Packages/*/.swiftpm/
 .swiftpm/configuration/registries.json
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
-# Package.resolved NICHT ignorieren – damit E und F dieselben Versionen bauen.
+# Package.resolved NICHT ignorieren – damit alle Hüllen dieselben Versionen bauen.
 
 # xtool
 Shells/xtool/xtool/
