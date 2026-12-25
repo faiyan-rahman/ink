@@ -694,24 +694,32 @@ struct NotebookEditorView: View {
     }
 
     /// Eine Hälfte: Seiten wischen, bei zwei Hälften mit kleinem Kopf darüber.
-    private func pane(_ pane: EditorPane, notebookID id: UUID, jumpTo binding: Binding<UUID?>) -> some View {
-        NotebookPagerRepresentable(
+    @ViewBuilder
+    private func paneView(_ pane: EditorPane, notebookID id: UUID, jumpTo binding: Binding<UUID?>) -> some View {
+        let pager = NotebookPagerRepresentable(
             editor: editor,
             pane: pane,
             notebookID: id,
             pages: pageInfos(for: id),
             jumpTo: binding)
-            .overlay(alignment: .top) {
-                if secondaryID != nil {
-                    PaneHeader(
-                        title: model.notebook(id)?.title ?? "",
-                        pageLabel: paneLabel(pane, notebookID: id),
-                        isActive: editor.activePane == pane,
-                        onActivate: { editor.activate(pane) },
-                        onClose: pane == .secondary ? closeSecondary : nil)
-                        .padding(.top, 66)
-                }
+        // Immer dieselbe Ansicht: Sonst springt die erste Hälfte beim Öffnen der
+        // zweiten zurück auf ihre erste Seite.
+        pager.overlay(alignment: .top) {
+            if secondaryID != nil {
+                paneHeader(pane, notebookID: id)
+                    .padding(.top, 66)
             }
+        }
+    }
+
+    private func paneHeader(_ pane: EditorPane, notebookID id: UUID) -> PaneHeader {
+        PaneHeader(
+            title: model.notebook(id)?.title ?? "",
+            pageLabel: paneLabel(pane, notebookID: id),
+            isActive: editor.activePane == pane,
+            canClose: pane == .secondary,
+            onActivate: { editor.activate(pane) },
+            onClose: { closeSecondary() })
     }
 
     private func closeSecondary() {
@@ -725,7 +733,7 @@ struct NotebookEditorView: View {
             let handle: CGFloat = 14
             let total = proxy.size.width
             HStack(spacing: 0) {
-                pane(.primary, notebookID: notebookID, jumpTo: $jumpTo)
+                paneView(.primary, notebookID: notebookID, jumpTo: $jumpTo)
                     .frame(width: secondaryID == nil ? total : max(0, total * splitRatio - handle / 2))
                 if let secondaryID {
                     SplitHandle()
@@ -738,7 +746,7 @@ struct NotebookEditorView: View {
                                     splitRatio = min(0.7, max(0.3, start + value.translation.width / max(1, total)))
                                 }
                                 .onEnded { _ in splitDragStart = nil })
-                    pane(.secondary, notebookID: secondaryID, jumpTo: $jumpSecondary)
+                    paneView(.secondary, notebookID: secondaryID, jumpTo: $jumpSecondary)
                         .id(secondaryID)
                 }
             }
@@ -899,8 +907,9 @@ struct PaneHeader: View {
     let title: String
     let pageLabel: String
     let isActive: Bool
+    let canClose: Bool
     let onActivate: () -> Void
-    let onClose: (() -> Void)?
+    let onClose: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -917,7 +926,7 @@ struct PaneHeader: View {
                 }
             }
             .buttonStyle(.plain)
-            if let onClose {
+            if canClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
