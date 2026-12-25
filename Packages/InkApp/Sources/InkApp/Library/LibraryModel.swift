@@ -142,6 +142,13 @@ final class LibraryModel {
         }
     }
 
+    /// Bilder, die nur in der Cloud liegen, auf das Gerät holen.
+    func loadImages(_ ids: Set<UUID>) async {
+        for id in ids {
+            _ = try? await images.fetch(id)
+        }
+    }
+
     /// Ausgeschnittenes Bild als eigenen Sticker merken.
     func saveSticker(_ data: Data) async -> StickerLibrary.Item? {
         guard let id = await addImage(data), let image = PageImages.shared.image(id), image.size.width > 0 else { return nil }
@@ -306,6 +313,24 @@ final class LibraryModel {
         pages.sort { $0.sortIndex < $1.sortIndex }
         save(page, in: pageStore)
         return page.id
+    }
+
+    func setBookmark(_ bookmarked: Bool, on page: Page) {
+        update(page) { $0.isBookmarked = bookmarked }
+    }
+
+    func setSectionTitle(_ title: String, on page: Page) {
+        update(page) { $0.sectionTitle = NotebookIndex.cleanedTitle(title) }
+    }
+
+    private func update(_ page: Page, _ change: (inout Page) -> Void) {
+        var updated = page
+        change(&updated)
+        updated.touch()
+        if let index = pages.firstIndex(where: { $0.id == page.id }) {
+            pages[index] = updated // sofort sichtbar
+        }
+        save(updated, in: pageStore)
     }
 
     func deletePage(_ page: Page) {

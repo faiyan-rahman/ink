@@ -354,12 +354,17 @@ final class InkEditorModel {
         directory(for: notebookID).appending(path: "page-1.esro")
     }
 
+    /// Was gerade auf einer Seite liegt (offen, noch ungespeichert oder aus der Datei).
+    func pageContent(for page: Page) -> PageContent {
+        canvases[page.id]?.document.content ?? content(for: page.id)
+    }
+
     /// Vorschaubild einer Seite (Papier + Striche).
     func thumbnail(for page: Page, width: CGFloat) -> UIImage {
         let size = CGSize(width: page.width, height: page.height)
         let scale = width / size.width
         let spec = PaperSpec(encoded: page.template)
-        let content = canvases[page.id]?.document.content ?? content(for: page.id)
+        let content = pageContent(for: page)
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: size.height * scale))
         return renderer.image { context in
             let cg = context.cgContext
@@ -584,6 +589,10 @@ struct NotebookEditorView: View {
     @State private var editor = InkEditorModel()
     @State private var jumpTo: UUID?
     @State private var showPages = false
+    @State private var pagesTab = PageOverviewTab.pages
+    @State private var showExport = false
+    @State private var namingPage: Page?
+    @State private var sectionName = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -620,7 +629,21 @@ struct NotebookEditorView: View {
                     editor.saveNow()
                     dismiss()
                 },
-                onShowPages: { showPages = true },
+                onShowPages: {
+                    pagesTab = .pages
+                    showPages = true
+                },
+                onShowIndex: {
+                    pagesTab = .sections
+                    showPages = true
+                },
+                currentPage: pages.first { $0.id == editor.currentPageID },
+                onToggleBookmark: { page in model.setBookmark(!page.isBookmarked, on: page) },
+                onNameSection: { page in
+                    sectionName = page.sectionTitle ?? ""
+                    namingPage = page
+                },
+                onExport: { showExport = true },
                 onAddPage: { addPage(after: editor.currentPageID) },
                 onAddPageAtEnd: { addPage(after: nil) },
                 onDeletePage: { deleteCurrent(in: pages) })
@@ -634,8 +657,24 @@ struct NotebookEditorView: View {
                 model: model,
                 notebookID: notebookID,
                 editor: editor,
+                initialTab: pagesTab,
                 onSelect: { jumpTo = $0 },
                 onAdd: { addPage(after: nil) })
+        }
+        .sheet(isPresented: $showExport) {
+            PDFExportSheet(model: model, notebookID: notebookID, editor: editor)
+        }
+        .alert(
+            "Kapitel benennen",
+            isPresented: Binding(get: { namingPage != nil }, set: { if !$0 { namingPage = nil } })
+        ) {
+            TextField("Kapitelname", text: $sectionName)
+            Button("Sichern") {
+                if let namingPage { model.setSectionTitle(sectionName, on: namingPage) }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Die Seite erscheint damit im Inhaltsverzeichnis. Leer lassen entfernt den Namen.")
         }
         .task {
             editor.open(notebookID: notebookID)
@@ -1458,6 +1497,11 @@ struct EditorTopBar: View {
     let canDeletePage: Bool
     let onBack: () -> Void
     let onShowPages: () -> Void
+    let onShowIndex: () -> Void
+    let currentPage: Page?
+    let onToggleBookmark: (Page) -> Void
+    let onNameSection: (Page) -> Void
+    let onExport: () -> Void
     let onAddPage: () -> Void
     let onAddPageAtEnd: () -> Void
     let onDeletePage: () -> Void
@@ -1503,12 +1547,26 @@ struct EditorTopBar: View {
                 .disabled(!editor.canUndo)
             barButton("Wiederholen", systemImage: "arrow.uturn.forward") { editor.redo() }
                 .disabled(!editor.canRedo)
+            if let currentPage, canDeletePage {
+                barButton(
+                    currentPage.isBookmarked ? "Lesezeichen entfernen" : "Lesezeichen setzen",
+                    systemImage: currentPage.isBookmarked ? "bookmark.fill" : "bookmark"
+                ) {
+                    onToggleBookmark(currentPage)
+                }
+                .foregroundStyle(currentPage.isBookmarked ? Esro.indigo : Color.primary)
+            }
             barButton("Neue Seite", systemImage: "plus", action: onAddPage)
 
             Menu {
                 Button("Neue Seite danach", systemImage: "doc.badge.plus", action: onAddPage)
                 Button("Neue Seite am Ende", systemImage: "plus.rectangle.on.rectangle", action: onAddPageAtEnd)
                 Button("Seitenübersicht", systemImage: "square.grid.2x2", action: onShowPages)
+                Button("Inhalt und Lesezeichen", systemImage: "list.bullet", action: onShowIndex)
+                if let currentPage, canDeletePage {
+                    Button("Kapitel benennen …", systemImage: "textformat") { onNameSection(currentPage) }
+                }
+                Button("Als PDF exportieren …", systemImage: "doc.richtext", action: onExport)
                 Divider()
                 Button("Diese Seite löschen", systemImage: "trash", role: .destructive, action: onDeletePage)
                     .disabled(!canDeletePage)

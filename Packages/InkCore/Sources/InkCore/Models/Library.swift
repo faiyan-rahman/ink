@@ -176,6 +176,11 @@ public struct Page: SyncableRecord {
     public var width: Double
     public var height: Double
     public var drawingPath: String?
+    /// Kapitelname fürs Register. `nil` = kein Kapitel.
+    public var sectionTitle: String?
+    /// Optional, weil früher gespeicherte Seiten das Feld noch nicht haben.
+    /// Von außen immer über `isBookmarked`.
+    private var bookmarked: Bool?
     public var pdfDocumentID: UUID?
     public var pdfPageIndex: Int?
     public let createdAt: Date
@@ -183,6 +188,11 @@ public struct Page: SyncableRecord {
     public var clientUpdatedAt: Date
     public var version: Int64
     public var deletedAt: Date?
+
+    public var isBookmarked: Bool {
+        get { bookmarked ?? false }
+        set { bookmarked = newValue }
+    }
 
     public init(
         id: UUID = UUID(),
@@ -203,6 +213,8 @@ public struct Page: SyncableRecord {
         self.width = width
         self.height = height
         self.drawingPath = nil
+        self.sectionTitle = nil
+        self.bookmarked = false
         self.pdfDocumentID = pdf?.documentID
         self.pdfPageIndex = pdf?.pageIndex
         self.createdAt = now
@@ -227,6 +239,8 @@ public struct Page: SyncableRecord {
         case sortIndex = "sort_index"
         case template, width, height
         case drawingPath = "drawing_path"
+        case sectionTitle = "section_title"
+        case bookmarked
         case pdfDocumentID = "pdf_document_id"
         case pdfPageIndex = "pdf_page_index"
         case createdAt = "created_at"
@@ -246,6 +260,8 @@ public struct Page: SyncableRecord {
         try c.encode(width, forKey: .width)
         try c.encode(height, forKey: .height)
         try c.encode(drawingPath, forKey: .drawingPath)
+        try c.encode(sectionTitle, forKey: .sectionTitle)
+        try c.encode(isBookmarked, forKey: .bookmarked)
         try c.encode(pdfDocumentID, forKey: .pdfDocumentID)
         try c.encode(pdfPageIndex, forKey: .pdfPageIndex)
         try c.encode(createdAt, forKey: .createdAt)
