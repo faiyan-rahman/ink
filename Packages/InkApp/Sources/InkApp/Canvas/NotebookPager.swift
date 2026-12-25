@@ -18,6 +18,8 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
         let title: String
         /// Liegt eine PDF-Seite unter der Zeichenfläche?
         var pdf: PDFPageRef?
+        /// Eigenes Foto als Deckblatt.
+        var coverPhoto: UUID?
     }
 
     /// Eine Seite wurde geladen – Striche und Werkzeug setzen.
@@ -153,7 +155,7 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
         if let pdf = info.pdf {
             cover = PDFPageBackgroundView(ref: pdf, pageSize: info.size)
         } else if info.paper == nil {
-            let host = UIHostingController(rootView: CoverPageView(style: info.cover, title: info.title))
+            let host = UIHostingController(rootView: CoverPageView(style: info.cover, title: info.title, photoID: info.coverPhoto))
             host.view.backgroundColor = .clear
             host.view.isUserInteractionEnabled = false
             coverHosts[info.id] = host // festhalten, sonst verschwindet das Cover
@@ -311,9 +313,10 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
 struct CoverPageView: View {
     let style: CoverStyle
     let title: String
+    var photoID: UUID?
 
     var body: some View {
-        CoverSurface(style: style, title: title.isEmpty ? "Ohne Titel" : title)
+        CoverSurface(style: style, title: title.isEmpty ? "Ohne Titel" : title, photoID: photoID)
             .ignoresSafeArea()
     }
 }

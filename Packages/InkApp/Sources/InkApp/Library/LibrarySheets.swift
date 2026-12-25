@@ -1,25 +1,39 @@
 import InkCore
+import PhotosUI
 import SwiftUI
 
-/// Neuer Planet (Ordner) oder Mond (Unterordner) – mit Planeten-Auswahl.
+/// Planet (Ordner) oder Mond (Unterordner) anlegen oder bearbeiten.
 struct NewFolderSheet: View {
     let model: LibraryModel
     let parentID: UUID?
+    var editing: Folder?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var kind: PlanetKind = .gas
-    @State private var showCustomInfo = false
+    @State private var name: String
+    @State private var look: PlanetLook
+
+    init(model: LibraryModel, parentID: UUID?, editing: Folder? = nil) {
+        self.model = model
+        self.parentID = parentID
+        self.editing = editing
+        _name = State(initialValue: editing?.name ?? "")
+        _look = State(initialValue: editing.map(PlanetLook.of) ?? PlanetLook(kind: .gas))
+    }
 
     private var isMoon: Bool { parentID != nil }
+
+    private var screenTitle: String {
+        if editing != nil { return isMoon ? "Mond bearbeiten" : "Planet bearbeiten" }
+        return isMoon ? "Neuer Mond" : "Neuer Planet"
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
-                    PlanetView(kind: kind)
+                    PlanetView(look: look)
                         .frame(width: 150, height: 150)
-                        .id(kind)
+                        .id(look)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
 
                     TextField(isMoon ? "Name des Mondes" : "Name des Planeten", text: $name)
@@ -31,60 +45,257 @@ struct NewFolderSheet: View {
                         SectionTitle(text: "WÄHLE DEINEN PLANETEN")
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                             ForEach(PlanetKind.allCases) { option in
-                                Button {
-                                    withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) { kind = option }
-                                } label: {
-                                    VStack(spacing: 6) {
-                                        PlanetView(kind: option, animated: false)
-                                            .frame(width: 54, height: 54)
-                                        Text(option.name)
-                                            .font(.caption)
-                                            .lineLimit(1)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        option == kind ? Esro.indigo.opacity(0.15) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                }
-                                .buttonStyle(PressableStyle())
-                                .foregroundStyle(.primary)
+                                presetButton(option)
                             }
-                            Button { showCustomInfo = true } label: {
-                                VStack(spacing: 6) {
-                                    Circle()
-                                        .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                        .frame(width: 54, height: 54)
-                                        .overlay(Image(systemName: "plus"))
-                                    Text("Eigener").font(.caption)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                            }
-                            .buttonStyle(PressableStyle())
-                            .foregroundStyle(.secondary)
+                            customButton
                         }
+                    }
+
+                    if look.isCustom {
+                        customControls
                     }
                 }
                 .padding(24)
             }
-            .navigationTitle(isMoon ? "Neuer Mond" : "Neuer Planet")
+            .navigationTitle(screenTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Abbrechen") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Erstellen") {
-                        model.createFolder(name: name, planet: kind, parentID: parentID)
+                    Button(editing == nil ? "Erstellen" : "Sichern") {
+                        if let editing {
+                            model.updateFolder(editing, name: name, planet: look)
+                        } else {
+                            model.createFolder(name: name, planet: look, parentID: parentID)
+                        }
                         dismiss()
                     }
                 }
             }
-            .alert("Eigene Planeten", isPresented: $showCustomInfo) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Farben, Ringe und Monde selbst gestalten – kommt später.")
+        }
+    }
+
+    private func presetButton(_ option: PlanetKind) -> some View {
+        let selected = !look.isCustom && look.kind == option
+        return Button {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) { look = PlanetLook(kind: option) }
+        } label: {
+            VStack(spacing: 6) {
+                PlanetView(kind: option, animated: false)
+                    .frame(width: 54, height: 54)
+                Text(option.name)
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(selected ? Esro.indigo.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .foregroundStyle(.primary)
+    }
+
+    private var customButton: some View {
+        Button {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.65)) {
+                look = PlanetLook(kind: look.kind, color: look.color ?? 0x3F6FB6, ring: look.ring ?? look.hasRing)
+            }
+        } label: {
+            VStack(spacing: 6) {
+                Circle()
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                    .frame(width: 54, height: 54)
+                    .overlay(Image(systemName: "paintpalette"))
+                Text("Eigener").font(.caption)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(look.isCustom ? Esro.indigo.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .foregroundStyle(.secondary)
+    }
+
+    /// Eigener Planet: Farbe, Oberfläche und Ring.
+    private var customControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(text: "DEIN PLANET")
+            ColorPicker("Farbe", selection: colorBinding, supportsOpacity: false)
+            HStack {
+                Text("Oberfläche")
+                Spacer()
+                Picker("Oberfläche", selection: surfaceBinding) {
+                    ForEach(PlanetKind.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+            Toggle("Ring", isOn: ringBinding).tint(Esro.indigo)
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var colorBinding: Binding<Color> {
+        Binding(
+            get: { Color(hex: look.color ?? 0x3F6FB6) },
+            set: { new in look.color = InkColor(new).rgba >> 8 })
+    }
+
+    private var surfaceBinding: Binding<PlanetKind> {
+        Binding(get: { look.kind }, set: { look.kind = $0 })
+    }
+
+    private var ringBinding: Binding<Bool> {
+        Binding(get: { look.hasRing }, set: { look.ring = $0 })
+    }
+}
+
+/// Eigenes Foto oder ein Entwurf: die Auswahl für neue und vorhandene Notizbücher.
+struct CoverPicker: View {
+    let model: LibraryModel
+    let title: String
+    @Binding var cover: CoverStyle
+    @Binding var photoID: UUID?
+
+    @State private var photoItem: PhotosPickerItem?
+    @State private var isLoadingPhoto = false
+    @State private var photoFailed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitle(text: "EIGENES FOTO")
+                HStack(spacing: 16) {
+                    if photoID != nil {
+                        NotebookCoverView(style: cover, title: title, depth: true, photoID: photoID)
+                            .frame(width: 86)
+                    }
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        Label(photoID == nil ? "Foto auswählen" : "Anderes Foto", systemImage: "photo")
+                    }
+                    .buttonStyle(.bordered)
+                    if isLoadingPhoto { ProgressView() }
+                    if photoFailed {
+                        Text("Das Foto konnte nicht geladen werden.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                photoItem = nil
+                Task { await loadPhoto(item) }
+            }
+
+            ForEach(CoverStyle.Series.allCases) { series in
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionTitle(text: series.displayName.uppercased())
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 20) {
+                            ForEach(CoverStyle.allCases.filter { $0.series == series }) { option in
+                                coverButton(option)
+                            }
+                        }
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 4)
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadPhoto(_ item: PhotosPickerItem) async {
+        isLoadingPhoto = true
+        photoFailed = false
+        defer { isLoadingPhoto = false }
+        guard let raw = try? await item.loadTransferable(type: Data.self) else {
+            photoFailed = true
+            return
+        }
+        let prepared = await Task.detached(priority: .userInitiated) { ImageCutout.preparedPhoto(raw) }.value
+        guard let prepared, let id = await model.addImage(prepared.data) else {
+            photoFailed = true
+            return
+        }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { photoID = id }
+    }
+
+    private func coverButton(_ option: CoverStyle) -> some View {
+        let selected = photoID == nil && option == cover
+        return Button {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+                cover = option
+                photoID = nil
+            }
+        } label: {
+            VStack(spacing: 8) {
+                NotebookCoverView(style: option, title: title, depth: true)
+                    .frame(width: 86)
+                    .scaleEffect(selected ? 1.05 : 1)
+                HStack(spacing: 4) {
+                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Esro.indigo) }
+                    Text(option.displayName)
+                }
+                .font(.caption)
+                .foregroundStyle(selected ? .primary : .secondary)
+            }
+        }
+        .buttonStyle(PressableStyle())
+    }
+}
+
+/// Titel und Cover eines vorhandenen Notizbuchs ändern.
+struct EditNotebookSheet: View {
+    let model: LibraryModel
+    let notebook: Notebook
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var cover: CoverStyle
+    @State private var photoID: UUID?
+
+    init(model: LibraryModel, notebook: Notebook) {
+        self.model = model
+        self.notebook = notebook
+        _title = State(initialValue: notebook.title)
+        _cover = State(initialValue: CoverStyle.of(notebook))
+        _photoID = State(initialValue: notebook.coverPhotoID)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    TextField("Titel des Notizbuchs", text: $title)
+                        .font(.title2.weight(.semibold))
+                        .padding(14)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    if model.pdfNotebookIDs.contains(notebook.id) {
+                        Text("PDF-Notizbücher zeigen ihre erste Seite als Cover.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        CoverPicker(model: model, title: title, cover: $cover, photoID: $photoID)
+                    }
+                }
+                .padding(24)
+            }
+            .navigationTitle("Titel und Cover")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sichern") {
+                        let value = photoID.map(Notebook.coverValue(photoID:)) ?? cover.rawValue
+                        model.updateNotebook(notebook, title: title, coverValue: value)
+                        dismiss()
+                    }
+                }
             }
         }
     }
@@ -97,8 +308,10 @@ struct NewNotebookSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var cover: CoverStyle = .sky
+    @State private var photoID: UUID?
     @State private var paper = PaperSpec.default
     @State private var folderID: UUID?
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(model: LibraryModel, initialFolderID: UUID?) {
         self.model = model
@@ -116,20 +329,7 @@ struct NewNotebookSheet: View {
 
                     settings
 
-                    ForEach(CoverStyle.Series.allCases) { series in
-                        VStack(alignment: .leading, spacing: 10) {
-                            SectionTitle(text: series.displayName.uppercased())
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(alignment: .top, spacing: 20) {
-                                    ForEach(CoverStyle.allCases.filter { $0.series == series }) { option in
-                                        coverButton(option)
-                                    }
-                                }
-                                .padding(.vertical, 10)
-                                .padding(.horizontal, 4)
-                            }
-                        }
-                    }
+                    CoverPicker(model: model, title: title, cover: $cover, photoID: $photoID)
                 }
                 .padding(24)
             }
@@ -141,7 +341,8 @@ struct NewNotebookSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Erstellen") {
-                        model.createNotebook(title: title, cover: cover, paper: paper, folderID: folderID)
+                        let value = photoID.map(Notebook.coverValue(photoID:)) ?? cover.rawValue
+                        model.createNotebook(title: title, coverValue: value, paper: paper, folderID: folderID)
                         dismiss()
                     }
                 }
@@ -151,9 +352,13 @@ struct NewNotebookSheet: View {
 
     /// Vorschau links, alle Einstellungen rechts – direkt unter dem Titel.
     private var settings: some View {
-        HStack(alignment: .top, spacing: 26) {
+        // Auf dem iPhone ist nebeneinander kein Platz.
+        let layout = sizeClass == .compact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 26))
+        return layout {
             VStack(spacing: 14) {
-                NotebookCoverView(style: cover, title: title, depth: true)
+                NotebookCoverView(style: cover, title: title, depth: true, photoID: photoID)
                     .frame(width: 128)
                     .id(cover)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
@@ -226,26 +431,6 @@ struct NewNotebookSheet: View {
         }
         .padding(18)
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    private func coverButton(_ option: CoverStyle) -> some View {
-        let selected = option == cover
-        return Button {
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { cover = option }
-        } label: {
-            VStack(spacing: 8) {
-                NotebookCoverView(style: option, title: title, depth: true)
-                    .frame(width: 86)
-                    .scaleEffect(selected ? 1.05 : 1)
-                HStack(spacing: 4) {
-                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Esro.indigo) }
-                    Text(option.displayName)
-                }
-                .font(.caption)
-                .foregroundStyle(selected ? .primary : .secondary)
-            }
-        }
-        .buttonStyle(PressableStyle())
     }
 
     private func option<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {

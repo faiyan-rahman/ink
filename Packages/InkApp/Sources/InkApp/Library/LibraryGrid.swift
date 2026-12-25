@@ -10,6 +10,10 @@ struct LibraryGrid: View {
     let onSelect: (LibrarySelection) -> Void
     let onNew: (LibrarySheet) -> Void
     let onImport: () -> Void
+    let onOpen: (UUID) -> Void
+
+    @AppStorage("esro.library.books3D") private var books3D = true
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var folder: Folder? {
         guard case .folder(let id) = selection else { return nil }
@@ -75,6 +79,17 @@ struct LibraryGrid: View {
                             }
                             .buttonStyle(PressableStyle())
                             .contextMenu {
+                                if item.parentID == nil {
+                                    Button(
+                                        item.isFavorite ? "Aus den Favoriten" : "Zu den Favoriten",
+                                        systemImage: item.isFavorite ? "star.slash" : "star"
+                                    ) {
+                                        model.setFavorite(!item.isFavorite, on: item)
+                                    }
+                                }
+                                Button("Bearbeiten", systemImage: "paintbrush") {
+                                    onNew(.editFolder(item.id))
+                                }
                                 Button("In den Papierkorb", systemImage: "trash", role: .destructive) {
                                     model.delete(item)
                                 }
@@ -103,7 +118,7 @@ struct LibraryGrid: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 24)], spacing: 28) {
                         ForEach(books) { notebook in
                             if selection == .trash {
-                                BookCell(notebook: notebook, pdf: model.firstPDFPage(of: notebook.id))
+                                BookCell(notebook: notebook, pdf: model.firstPDFPage(of: notebook.id), is3D: books3D)
                                     .opacity(0.7)
                                     .contextMenu {
                                         Button("Wiederherstellen", systemImage: "arrow.uturn.backward") {
@@ -111,16 +126,15 @@ struct LibraryGrid: View {
                                         }
                                     }
                             } else {
-                                NavigationLink(value: NotebookRoute(id: notebook.id)) {
-                                    BookCell(notebook: notebook, pdf: model.firstPDFPage(of: notebook.id))
-                                        .zoomSource(id: notebook.id, in: zoom)
-                                }
-                                .buttonStyle(PressableStyle())
-                                .contextMenu {
-                                    Button("In den Papierkorb", systemImage: "trash", role: .destructive) {
-                                        model.delete(notebook)
+                                bookLink(notebook)
+                                    .contextMenu {
+                                        Button("Titel und Cover", systemImage: "paintbrush") {
+                                            onNew(.editNotebook(notebook.id))
+                                        }
+                                        Button("In den Papierkorb", systemImage: "trash", role: .destructive) {
+                                            model.delete(notebook)
+                                        }
                                     }
-                                }
                             }
                         }
                     }
@@ -146,6 +160,8 @@ struct LibraryGrid: View {
                             onNew(.newNotebook(folderID: folder?.id))
                         }
                         Button("PDF oder Word importieren", systemImage: "doc.badge.plus", action: onImport)
+                        Divider()
+                        Toggle("3D-Notizbücher", systemImage: "cube", isOn: $books3D)
                         if !isMoon {
                             Button(folder == nil ? "Planet" : "Mond", systemImage: "circle.circle") {
                                 onNew(.newFolder(parentID: folder?.id))
@@ -156,6 +172,26 @@ struct LibraryGrid: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Ein Notizbuch zum Antippen. Auf dem iPhone öffnet es die Bibliothek selbst.
+    @ViewBuilder
+    private func bookLink(_ notebook: Notebook) -> some View {
+        let cell = BookCell(notebook: notebook, pdf: model.firstPDFPage(of: notebook.id), is3D: books3D)
+            .zoomSource(id: notebook.id, in: zoom)
+        if sizeClass == .compact {
+            Button {
+                onOpen(notebook.id)
+            } label: {
+                cell
+            }
+            .buttonStyle(PressableStyle())
+        } else {
+            NavigationLink(value: NotebookRoute(id: notebook.id)) {
+                cell
+            }
+            .buttonStyle(PressableStyle())
         }
     }
 
@@ -186,9 +222,9 @@ struct PlanetHero: View {
     let parentName: String?
 
     var body: some View {
-        let kind = PlanetKind.of(folder)
+        let kind = PlanetLook.of(folder)
         HStack(spacing: 24) {
-            PlanetWithMoons(kind: kind, moons: moons.map(PlanetKind.of), planetSize: 110)
+            PlanetWithMoons(kind: kind, moons: moons.map(PlanetLook.of), planetSize: 110)
                 .frame(width: 180, height: 170)
             VStack(alignment: .leading, spacing: 6) {
                 Text(kind.name.uppercased())
@@ -219,10 +255,17 @@ struct PlanetTile: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let kind = PlanetKind.of(folder)
+        let kind = PlanetLook.of(folder)
         VStack(spacing: 4) {
-            PlanetWithMoons(kind: kind, moons: moons.map(PlanetKind.of), planetSize: 88)
+            PlanetWithMoons(kind: kind, moons: moons.map(PlanetLook.of), planetSize: 88)
                 .frame(height: 124)
+                .overlay(alignment: .topTrailing) {
+                    if folder.isFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(Esro.visor)
+                    }
+                }
             Text(folder.name)
                 .font(.headline)
                 .lineLimit(1)
@@ -255,13 +298,19 @@ struct BookCell: View {
     let notebook: Notebook
     /// Bei PDF-Notizbüchern die erste Seite statt des Covers.
     var pdf: PDFPageRef?
+    /// Als Heft im Raum statt flach von vorn.
+    var is3D = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let pdf {
                 PDFThumbnailView(ref: pdf)
             } else {
-                NotebookCoverView(style: CoverStyle.of(notebook), title: notebook.title)
+                NotebookCoverView(
+                    style: CoverStyle.of(notebook),
+                    title: notebook.title,
+                    depth: is3D,
+                    photoID: notebook.coverPhotoID)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(notebook.title.isEmpty ? "Ohne Titel" : notebook.title)

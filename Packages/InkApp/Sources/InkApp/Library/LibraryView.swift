@@ -47,11 +47,13 @@ enum LibrarySheet: Identifiable, Hashable {
     case newFolder(parentID: UUID?)
     case newNotebook(folderID: UUID?)
     case account
+    case editFolder(UUID)
+    case editNotebook(UUID)
 
     var id: Self { self }
 }
 
-struct NotebookRoute: Hashable {
+struct NotebookRoute: Hashable, Identifiable {
     let id: UUID
 }
 
@@ -66,6 +68,28 @@ struct LibraryShell: View {
     @State private var sheet: LibrarySheet?
     @State private var columns: NavigationSplitViewVisibility = .automatic
     @State private var showImporter = false
+    /// iPhone: Notizbücher öffnen sich bildschirmfüllend statt im Navigationsstapel.
+    /// Dort ist der Stapel in der zusammengeklappten Seitenleiste nicht verlässlich.
+    @State private var phoneNotebook: NotebookRoute?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var isPhoneLayout: Bool { sizeClass == .compact }
+    private var isNotebookOpen: Bool { phoneNotebook != nil || !path.isEmpty }
+
+    private func openNotebook(_ id: UUID) {
+        if isPhoneLayout {
+            phoneNotebook = NotebookRoute(id: id)
+        } else {
+            path = NavigationPath()
+            path.append(NotebookRoute(id: id))
+        }
+    }
+
+    private func leaveNotebook() {
+        model.live.follow(nil) // sonst zöge das Folgen sofort wieder hinein
+        phoneNotebook = nil
+        path = NavigationPath()
+    }
     @Namespace private var zoom
 
     var body: some View {
@@ -84,15 +108,19 @@ struct LibraryShell: View {
                     zoom: zoom,
                     onSelect: { selection = $0 },
                     onNew: { sheet = $0 },
-                    onImport: { showImporter = true }
+                    onImport: { showImporter = true },
+                    onOpen: { openNotebook($0) }
                 )
                 .navigationDestination(for: NotebookRoute.self) { route in
-                    NotebookWorkspace(model: model, notebookID: route.id)
+                    NotebookWorkspace(model: model, notebookID: route.id, onLeave: { leaveNotebook() })
                         .zoomDestination(id: route.id, in: zoom)
                 }
             }
         }
         .tint(Esro.indigo)
+        .fullScreenCover(item: $phoneNotebook) { route in
+            NotebookWorkspace(model: model, notebookID: route.id, onLeave: { leaveNotebook() })
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: ImportableTypes.all, allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { importFiles(urls) }
         }
@@ -100,14 +128,14 @@ struct LibraryShell: View {
         .onOpenURL { url in importFiles([url]) }
         // Anderes Gerät schreibt: in der Bibliothek zum Mitlesen anbieten.
         .overlay(alignment: .bottom) {
-            if path.isEmpty, model.live.followedID == nil {
+            if !isNotebookOpen, model.live.followedID == nil {
                 LiveBanner(model: model)
             }
         }
         .onChange(of: model.live.followedPosition?.notebookID) { _, id in
-            guard let id, path.isEmpty else { return }
+            guard let id, !isNotebookOpen else { return }
             if model.notebook(id) != nil {
-                path.append(NotebookRoute(id: id))
+                openNotebook(id)
             } else {
                 model.syncNow() // Notizbuch ist noch nicht angekommen
             }
@@ -135,6 +163,14 @@ struct LibraryShell: View {
                 NewNotebookSheet(model: model, initialFolderID: folderID)
             case .account:
                 AccountSheet(session: session, model: model, email: email)
+            case .editFolder(let id):
+                if let folder = model.folder(id) {
+                    NewFolderSheet(model: model, parentID: folder.parentID, editing: folder)
+                }
+            case .editNotebook(let id):
+                if let notebook = model.notebook(id) {
+                    EditNotebookSheet(model: model, notebook: notebook)
+                }
             }
         }
         .onChange(of: selection) { _, _ in
@@ -158,8 +194,7 @@ extension LibraryShell {
         if case .folder(let id) = selection { folderID = id }
         Task {
             guard let notebookID = await model.importDocuments(urls, folderID: folderID), urls.count == 1 else { return }
-            path = NavigationPath()
-            path.append(NotebookRoute(id: notebookID))
+            openNotebook(notebookID)
         }
     }
 }
@@ -174,6 +209,14 @@ struct LibrarySidebar: View {
 
     var body: some View {
         List(selection: $selection) {
+            if !model.favoritePlanets.isEmpty {
+                Section("Favoriten") {
+                    ForEach(model.favoritePlanets) { planet in
+                        PlanetRow(folder: planet, count: model.notebookCount(inPlanet: planet.id), isMoon: false)
+                            .tag(LibrarySelection.folder(planet.id))
+                    }
+                }
+            }
             Section("Bibliothek") {
                 SidebarRow(title: "Alle Notizbücher", systemImage: "books.vertical", count: model.notebooks.count)
                     .tag(LibrarySelection.all)
@@ -247,7 +290,7 @@ private struct PlanetRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            PlanetView(kind: PlanetKind.of(folder), animated: false)
+            PlanetView(look: PlanetLook.of(folder), animated: false)
                 .frame(width: isMoon ? 18 : 26, height: isMoon ? 18 : 26)
                 .frame(width: 28)
             Text(folder.name).lineLimit(1)

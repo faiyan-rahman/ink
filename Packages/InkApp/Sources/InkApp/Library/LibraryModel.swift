@@ -310,10 +310,16 @@ final class LibraryModel {
     /// Oberste Ebene. Monde, deren Planet fehlt, zählen auch als Planet.
     var planets: [Folder] {
         let ids = Set(folders.map(\.id))
-        return folders.filter { folder in
+        let top = folders.filter { folder in
             guard let parent = folder.parentID else { return true }
             return !ids.contains(parent)
         }
+        // Lieblingsplaneten zuerst, sonst bleibt die Reihenfolge.
+        return top.filter(\.isFavorite) + top.filter { !$0.isFavorite }
+    }
+
+    var favoritePlanets: [Folder] {
+        folders.filter(\.isFavorite)
     }
 
     func moons(of planetID: UUID) -> [Folder] {
@@ -351,7 +357,31 @@ final class LibraryModel {
 
     // MARK: Ändern
 
-    func createFolder(name: String, planet: PlanetKind, parentID: UUID?) {
+    func setFavorite(_ favorite: Bool, on folder: Folder) {
+        var updated = folder
+        updated.isFavorite = favorite
+        updated.touch()
+        save(updated, in: folderStore)
+    }
+
+    func updateFolder(_ folder: Folder, name: String, planet: PlanetLook) {
+        var updated = folder
+        updated.name = Self.cleaned(name, fallback: folder.name)
+        updated.icon = planet.iconValue
+        updated.touch()
+        save(updated, in: folderStore)
+    }
+
+    /// `coverValue`: Name eines Entwurfs oder `Notebook.coverValue(photoID:)`.
+    func updateNotebook(_ notebook: Notebook, title: String, coverValue: String) {
+        var updated = notebook
+        updated.title = Self.cleaned(title, fallback: notebook.title)
+        updated.coverStyle = coverValue
+        updated.touch()
+        save(updated, in: notebookStore)
+    }
+
+    func createFolder(name: String, planet: PlanetLook, parentID: UUID?) {
         let siblings = folders.filter { $0.parentID == parentID }
         let folder = Folder(
             ownerID: userID,
@@ -363,12 +393,12 @@ final class LibraryModel {
         save(folder, in: folderStore)
     }
 
-    func createNotebook(title: String, cover: CoverStyle, paper: PaperSpec, folderID: UUID?) {
+    func createNotebook(title: String, coverValue: String, paper: PaperSpec, folderID: UUID?) {
         let notebook = Notebook(
             ownerID: userID,
             folderID: folderID,
             title: Self.cleaned(title, fallback: "Neues Notizbuch"),
-            coverStyle: cover.rawValue,
+            coverStyle: coverValue,
             paperTemplate: paper.encoded,
             sortIndex: SortIndex.between(notebooks.map(\.sortIndex).max(), nil)
         )

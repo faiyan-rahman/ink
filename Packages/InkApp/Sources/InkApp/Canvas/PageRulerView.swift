@@ -164,6 +164,10 @@ final class PageRulerView: UIView, UIGestureRecognizerDelegate {
         case .changed:
             if isRotatingWithGrip {
                 let angle = Self.snapped(gripStartRuler + pointerAngle - gripStartAngle)
+                // Spürbar einrasten (auf Geräten mit Vibrationsmotor).
+                if angle != ruler.angle, (angle / (.pi / 4)).rounded() * (.pi / 4) == angle {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
                 changed { $0.angle = angle }
             } else {
                 let move = gesture.translation(in: parent)

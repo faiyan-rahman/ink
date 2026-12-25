@@ -14,6 +14,7 @@ enum NotebookPDF {
         var allPages: [Page]
         var title: String
         var cover: CoverStyle
+        var coverPhoto: UUID?
         /// Linien, Raster und Papierfarbe mitdrucken.
         var includesPaper: Bool
     }
@@ -58,7 +59,7 @@ enum NotebookPDF {
 
     private static func drawCover(_ options: Options, size: CGSize) {
         let renderer = ImageRenderer(content:
-            CoverSurface(style: options.cover, title: options.title.isEmpty ? "Ohne Titel" : options.title)
+            CoverSurface(style: options.cover, title: options.title.isEmpty ? "Ohne Titel" : options.title, photoID: options.coverPhoto)
                 .frame(width: size.width, height: size.height))
         renderer.scale = 3
         renderer.uiImage?.draw(in: CGRect(origin: .zero, size: size))
@@ -186,7 +187,10 @@ struct PDFExportSheet: View {
             return
         }
         // Bilder holen, die nur in der Cloud liegen.
-        let imageIDs = Set(pages.flatMap { editor.pageContent(for: $0).elements.compactMap(\.imageID) })
+        var imageIDs = Set(pages.flatMap { editor.pageContent(for: $0).elements.compactMap(\.imageID) })
+        if let photo = model.notebook(notebookID)?.coverPhotoID, pages.contains(where: { $0.template == PaperSpec.coverTemplate }) {
+            imageIDs.insert(photo)
+        }
         await model.loadImages(imageIDs)
         // Dasselbe für die Original-PDFs.
         let pdfIDs = Set(pages.compactMap(\.pdfDocumentID))
@@ -210,6 +214,7 @@ struct PDFExportSheet: View {
                     allPages: model.pages(in: notebookID),
                     title: title,
                     cover: notebook.map(CoverStyle.of) ?? .nebula,
+                    coverPhoto: notebook?.coverPhotoID,
                     includesPaper: includesPaper),
                 contents: { editor.pageContent(for: $0) },
                 to: url)

@@ -1,3 +1,4 @@
+import Combine
 import InkCore
 import SwiftUI
 
@@ -90,13 +91,13 @@ struct SectionTitle: View {
 /// ("nebula", "ink", "sky" …) bleiben gleich, damit alte Notizbücher passen.
 enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
     // Studio: Stoffrücken, Etikett, Schriftzug
-    case sky, sand, coral, sage, lilac, gray
+    case sky, sand, coral, sage, lilac, gray, petrol, terracotta
     // Pastell: kleine Illustration
-    case pink, mint, peach
+    case pink, mint, peach, sun, cloud
     // Klassik: Materialien
-    case kraft, ink, mars, black
+    case kraft, ink, mars, black, forest, cognac
     // Kosmos
-    case nebula, midnight
+    case nebula, midnight, aurora, eclipse, dusk
 
     var id: String { rawValue }
 
@@ -117,10 +118,10 @@ enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
 
     var series: Series {
         switch self {
-        case .sky, .sand, .coral, .sage, .lilac, .gray: .studio
-        case .pink, .mint, .peach: .pastel
-        case .kraft, .ink, .mars, .black: .classic
-        case .nebula, .midnight: .cosmic
+        case .sky, .sand, .coral, .sage, .lilac, .gray, .petrol, .terracotta: .studio
+        case .pink, .mint, .peach, .sun, .cloud: .pastel
+        case .kraft, .ink, .mars, .black, .forest, .cognac: .classic
+        case .nebula, .midnight, .aurora, .eclipse, .dusk: .cosmic
         }
     }
 
@@ -141,6 +142,15 @@ enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
         case .black: "Schwarz & Gold"
         case .nebula: "Nebel"
         case .midnight: "Sternbild"
+        case .petrol: "Petrol"
+        case .terracotta: "Terrakotta"
+        case .sun: "Sonne"
+        case .cloud: "Wolke"
+        case .forest: "Leder Tanne"
+        case .cognac: "Leder Cognac"
+        case .aurora: "Polarlicht"
+        case .eclipse: "Finsternis"
+        case .dusk: "Abendrot"
         }
     }
 
@@ -162,6 +172,15 @@ enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
         case .black: 0x1C1D22
         case .nebula: 0x2A2170
         case .midnight: 0x141A33
+        case .petrol: 0xBFDDE0
+        case .terracotta: 0xEBD3C0
+        case .sun: 0xF9E7A8
+        case .cloud: 0xD6E6F7
+        case .forest: 0x24422F
+        case .cognac: 0x7A4A25
+        case .aurora: 0x0E2A3A
+        case .eclipse: 0x0B0B12
+        case .dusk: 0x3A1F52
         }
     }
 
@@ -178,7 +197,14 @@ enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
         case .mint: 0x3E8E6D
         case .peach: 0xD98452
         case .kraft: 0x5A3E22
-        case .ink, .mars, .black: 0xCDB27A // Gold
+        case .ink, .mars, .black, .forest, .cognac: 0xCDB27A // Gold
+        case .petrol: 0x1F7A8C
+        case .terracotta: 0xB5562A
+        case .sun: 0xC98A1B
+        case .cloud: 0x4C7FB8
+        case .aurora: 0x7CF0C8
+        case .eclipse: 0xF2B866
+        case .dusk: 0xF7A8C4
         case .nebula: 0xB8A8FF
         case .midnight: 0xE9E4C8
         }
@@ -186,13 +212,20 @@ enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
 
     var isDark: Bool {
         switch self {
-        case .ink, .mars, .black, .nebula, .midnight: true
+        case .ink, .mars, .black, .forest, .cognac, .nebula, .midnight, .aurora, .eclipse, .dusk: true
         default: false
         }
     }
 
+    /// Notizbücher ohne gültiges Cover bekommen daraus ein festes. Die Liste bleibt
+    /// gleich, auch wenn neue Cover dazukommen: Sonst würden alte ihr Aussehen ändern.
+    private static let fallbacks: [CoverStyle] = [
+        .sky, .sand, .coral, .sage, .lilac, .gray, .pink, .mint, .peach,
+        .kraft, .ink, .mars, .black, .nebula, .midnight,
+    ]
+
     static func of(_ notebook: Notebook) -> CoverStyle {
-        CoverStyle(rawValue: notebook.coverStyle) ?? allCases[Int(notebook.id.uuid.1) % allCases.count]
+        CoverStyle(rawValue: notebook.coverStyle) ?? fallbacks[Int(notebook.id.uuid.1) % fallbacks.count]
     }
 }
 
@@ -202,6 +235,8 @@ struct NotebookCoverView: View {
     let style: CoverStyle
     var title: String = ""
     var depth = false
+    /// Eigenes Foto statt des Entwurfs.
+    var photoID: UUID?
 
     var body: some View {
         let shape = UnevenRoundedRectangle(
@@ -217,7 +252,7 @@ struct NotebookCoverView: View {
                         .offset(x: CGFloat(i) * 1.8, y: CGFloat(i) * 0.9)
                 }
             }
-            CoverSurface(style: style, title: title)
+            CoverSurface(style: style, title: title, photoID: photoID)
                 .clipShape(shape)
                 .overlay(shape.stroke(Color.black.opacity(0.08), lineWidth: 0.5))
         }
@@ -232,6 +267,10 @@ struct NotebookCoverView: View {
 struct CoverSurface: View {
     let style: CoverStyle
     var title: String = ""
+    var photoID: UUID?
+
+    /// Wird hochgezählt, wenn ein Bild aus der Cloud ankommt.
+    @State private var imageTick = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -239,6 +278,9 @@ struct CoverSurface: View {
             let h = geo.size.height
             let base = Color(hex: style.base)
             let accent = Color(hex: style.accent)
+            if let photoID {
+                photoCover(photoID, w: w, h: h)
+            } else {
             ZStack(alignment: .topLeading) {
                 base
                 // leichtes Licht von oben
@@ -247,6 +289,35 @@ struct CoverSurface: View {
                 decoration(w: w, h: h, accent: accent)
                 titleView(w: w, h: h, accent: accent)
             }
+            }
+        }
+    }
+
+    /// Eigenes Foto: füllt das Cover, der Titel steht gut lesbar darauf.
+    private func photoCover(_ id: UUID, w: CGFloat, h: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Color(hex: style.base)
+            if let image = PageImages.shared.image(id) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: w, height: h)
+                    .clipped()
+            }
+            if !title.isEmpty {
+                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                Text(title)
+                    .font(.system(size: w * 0.075, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .padding(w * 0.06)
+            }
+        }
+        .frame(width: w, height: h)
+        .id(imageTick)
+        .onReceive(NotificationCenter.default.publisher(for: .pageImageArrived)) { _ in
+            imageTick += 1
         }
     }
 
@@ -300,6 +371,18 @@ struct CoverSurface: View {
                 PlanetView(kind: .crystal, animated: false)
                     .frame(width: w * 0.34, height: w * 0.34)
                     .position(x: w * 0.74, y: h * 0.26)
+            } else if style == .aurora {
+                LinearGradient(
+                    colors: [accent.opacity(0.55), Color(hex: 0x4A7CFF).opacity(0.25), .clear],
+                    startPoint: .topLeading, endPoint: .center)
+            } else if style == .eclipse {
+                Circle()
+                    .fill(Color.black)
+                    .frame(width: w * 0.42, height: w * 0.42)
+                    .shadow(color: accent, radius: w * 0.05)
+                    .position(x: w * 0.62, y: h * 0.3)
+            } else if style == .dusk {
+                LinearGradient(colors: [.clear, accent.opacity(0.5)], startPoint: .center, endPoint: .bottom)
             } else {
                 Constellation(color: accent.opacity(0.75))
             }

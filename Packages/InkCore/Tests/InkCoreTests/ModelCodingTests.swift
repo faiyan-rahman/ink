@@ -10,7 +10,7 @@ struct ModelCodingTests {
         let folder = Folder(ownerID: Fixture.userA, name: "Uni", now: Fixture.t0)
         let json = try Fixture.jsonObject(folder)
         #expect(Set(json.keys) == [
-            "id", "owner_id", "parent_id", "name", "sort_index", "color", "icon",
+            "id", "owner_id", "parent_id", "name", "sort_index", "color", "icon", "favorite",
             "created_at", "updated_at", "client_updated_at", "version", "deleted_at",
         ])
     }

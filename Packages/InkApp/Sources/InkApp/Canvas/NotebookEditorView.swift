@@ -566,14 +566,16 @@ extension InkColor {
 /// ohne durch die Bibliothek zu gehen.
 struct NotebookWorkspace: View {
     let model: LibraryModel
+    /// Zurück in die Bibliothek.
+    let onLeave: () -> Void
 
     @State private var activeID: UUID
     /// Das zweite Notizbuch bei „Seite an Seite“.
     @State private var secondaryID: UUID?
-    @Environment(\.dismiss) private var dismiss
 
-    init(model: LibraryModel, notebookID: UUID) {
+    init(model: LibraryModel, notebookID: UUID, onLeave: @escaping () -> Void) {
         self.model = model
+        self.onLeave = onLeave
         _activeID = State(initialValue: notebookID)
     }
 
@@ -585,10 +587,12 @@ struct NotebookWorkspace: View {
             onSelectNotebook: { id in
                 // Dasselbe Notizbuch kann nicht in beiden Hälften liegen.
                 if id == secondaryID { secondaryID = nil }
-                activeID = id
+                withAnimation(.easeInOut(duration: 0.2)) { activeID = id }
             },
-            onCloseNotebook: close)
+            onCloseNotebook: close,
+            onLeave: onLeave)
             .id(activeID) // eigener Editor-Zustand für jedes Notizbuch
+            .transition(.opacity)
     }
 
     private func close(_ notebookID: UUID) {
@@ -597,9 +601,9 @@ struct NotebookWorkspace: View {
         guard notebookID == activeID else { return }
         if next == secondaryID { secondaryID = nil }
         if let next {
-            activeID = next
+            withAnimation(.easeInOut(duration: 0.2)) { activeID = next }
         } else {
-            dismiss()
+            onLeave()
         }
     }
 }
@@ -677,6 +681,7 @@ struct NotebookEditorView: View {
     @Binding var secondaryID: UUID?
     let onSelectNotebook: (UUID) -> Void
     let onCloseNotebook: (UUID) -> Void
+    let onLeave: () -> Void
 
     @State private var editor = InkEditorModel()
     @State private var jumpTo: UUID?
@@ -690,7 +695,6 @@ struct NotebookEditorView: View {
     @State private var showExport = false
     @State private var namingPage: Page?
     @State private var sectionName = ""
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     /// Das Notizbuch der aktiven Hälfte: Darauf wirken obere Leiste und Seitenaktionen.
@@ -711,7 +715,8 @@ struct NotebookEditorView: View {
                 paper: isCover || pdf != nil ? nil : PaperSpec(encoded: page.template),
                 cover: cover,
                 title: title,
-                pdf: pdf)
+                pdf: pdf,
+                coverPhoto: notebook?.coverPhotoID)
         }
     }
 
@@ -811,7 +816,7 @@ struct NotebookEditorView: View {
                 onBack: {
                     editor.deselectElement()
                     editor.saveNow()
-                    dismiss()
+                    onLeave()
                 },
                 onShowPages: {
                     pagesTab = .pages
@@ -1390,6 +1395,8 @@ struct InkToolbar: View {
         .padding(.vertical, 5)
         .esroGlass(in: Capsule())
         .padding(.horizontal, isCompact ? 8 : 0)
+        .sensoryFeedback(.selection, trigger: editor.tool)
+        .sensoryFeedback(.impact(weight: .medium), trigger: editor.toolbarDock)
     }
 
     @ViewBuilder
@@ -1898,8 +1905,10 @@ struct EditorTopBar: View {
                 }
                 .foregroundStyle(Esro.indigo)
                 .padding(.horizontal, 10)
-                .frame(height: 40)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle()) // auch neben dem Pfeil antippbar
             }
+            .accessibilityLabel("Zurück zur Bibliothek")
             .buttonStyle(.plain)
 
             Button(action: onShowPages) {

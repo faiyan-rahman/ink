@@ -19,6 +19,14 @@ public struct Folder: SyncableRecord {
     public var sortIndex: Double
     public var color: String?
     public var icon: String?
+    /// Optional, weil früher gespeicherte Ordner das Feld noch nicht haben.
+    /// Von außen immer über `isFavorite`.
+    private var favorite: Bool?
+
+    public var isFavorite: Bool {
+        get { favorite ?? false }
+        set { favorite = newValue }
+    }
     public let createdAt: Date
     public var updatedAt: Date
     public var clientUpdatedAt: Date
@@ -42,6 +50,7 @@ public struct Folder: SyncableRecord {
         self.sortIndex = sortIndex
         self.color = color
         self.icon = icon
+        self.favorite = false
         self.createdAt = now
         self.updatedAt = now
         self.clientUpdatedAt = now
@@ -55,7 +64,7 @@ public struct Folder: SyncableRecord {
         case parentID = "parent_id"
         case name
         case sortIndex = "sort_index"
-        case color, icon
+        case color, icon, favorite
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case clientUpdatedAt = "client_updated_at"
@@ -72,6 +81,7 @@ public struct Folder: SyncableRecord {
         try c.encode(sortIndex, forKey: .sortIndex)
         try c.encode(color, forKey: .color)
         try c.encode(icon, forKey: .icon)
+        try c.encode(isFavorite, forKey: .favorite)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(clientUpdatedAt, forKey: .clientUpdatedAt)

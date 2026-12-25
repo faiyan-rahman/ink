@@ -68,7 +68,7 @@ struct PageOverviewSheet: View {
                         ForEach(PageOverviewTab.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 320)
+                    .frame(maxWidth: 320)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fertig") { dismiss() }
@@ -208,7 +208,7 @@ struct PageThumbnail: View {
     var body: some View {
         Group {
             if page.template == PaperSpec.coverTemplate {
-                CoverPageView(style: notebook.map(CoverStyle.of) ?? .nebula, title: notebook?.title ?? "")
+                CoverPageView(style: notebook.map(CoverStyle.of) ?? .nebula, title: notebook?.title ?? "", photoID: notebook?.coverPhotoID)
             } else if let image {
                 Image(uiImage: image).resizable()
             } else {

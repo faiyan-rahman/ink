@@ -65,12 +65,59 @@ enum PlanetKind: String, CaseIterable, Identifiable, Sendable {
     var iconValue: String { "planet:" + rawValue }
 
     static func of(_ folder: Folder) -> PlanetKind {
-        if let icon = folder.icon, icon.hasPrefix("planet:"),
-           let kind = PlanetKind(rawValue: String(icon.dropFirst(7))) {
+        if let spec = PlanetSpec(encoded: folder.icon), let kind = PlanetKind(rawValue: spec.surface) {
             return kind
         }
         // Ordner ohne Planet (z. B. aus dem Sync-Test): fest aus der ID ableiten.
         return allCases[Int(folder.id.uuid.0) % allCases.count]
+    }
+}
+
+/// Ein Planet, wie er auf dem Bildschirm erscheint: eine Oberfläche, optional mit
+/// eigener Farbe und eigener Entscheidung für den Ring.
+struct PlanetLook: Hashable, Identifiable, Sendable {
+    var kind: PlanetKind
+    var color: UInt32?
+    var ring: Bool?
+
+    init(kind: PlanetKind, color: UInt32? = nil, ring: Bool? = nil) {
+        self.kind = kind
+        self.color = color
+        self.ring = ring
+    }
+
+    var id: String { iconValue }
+    var isCustom: Bool { color != nil || ring != nil }
+    var hasRing: Bool { ring ?? (kind == .ring) }
+    var name: String { isCustom ? "Eigener Planet" : kind.name }
+
+    var iconValue: String {
+        PlanetSpec(surface: kind.rawValue, color: color, ring: ring).encoded
+    }
+
+    var glow: Color {
+        color.map { Color(hex: $0) } ?? kind.glow
+    }
+
+    /// Hell, Mitte, dunkel. Bei eigener Farbe aus ihr abgeleitet.
+    var palette: (Color, Color, Color) {
+        guard let color else { return kind.palette }
+        return (Color(hex: Self.mix(color, with: 0xFFFFFF, 0.65)), Color(hex: color), Color(hex: Self.mix(color, with: 0x000000, 0.62)))
+    }
+
+    private static func mix(_ a: UInt32, with b: UInt32, _ amount: Double) -> UInt32 {
+        func channel(_ shift: UInt32) -> UInt32 {
+            let from = Double((a >> shift) & 0xFF), to = Double((b >> shift) & 0xFF)
+            return UInt32((from + (to - from) * amount).rounded()) << shift
+        }
+        return channel(16) | channel(8) | channel(0)
+    }
+
+    static func of(_ folder: Folder) -> PlanetLook {
+        guard let spec = PlanetSpec(encoded: folder.icon), let kind = PlanetKind(rawValue: spec.surface) else {
+            return PlanetLook(kind: PlanetKind.of(folder))
+        }
+        return PlanetLook(kind: kind, color: spec.color, ring: spec.ring)
     }
 }
 
@@ -90,24 +137,34 @@ struct SeededRandom {
 
 /// Ein Planet. Füllt den Rahmen, den der Aufrufer vorgibt (quadratisch).
 struct PlanetView: View {
-    let kind: PlanetKind
+    let look: PlanetLook
     var animated = true
+
+    init(kind: PlanetKind, animated: Bool = true) {
+        look = PlanetLook(kind: kind)
+        self.animated = animated
+    }
+
+    init(look: PlanetLook, animated: Bool = true) {
+        self.look = look
+        self.animated = animated
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animated)) { timeline in
             let time = animated ? timeline.date.timeIntervalSinceReferenceDate : 0
             Canvas { context, size in
-                PlanetPainter.draw(kind, in: context, size: size, time: time)
+                PlanetPainter.draw(look, in: context, size: size, time: time)
             }
         }
-        .accessibilityLabel(kind.name)
+        .accessibilityLabel(look.name)
     }
 }
 
 /// Planet mit kreisenden Monden (Unterordner).
 struct PlanetWithMoons: View {
-    let kind: PlanetKind
-    let moons: [PlanetKind]
+    let kind: PlanetLook
+    let moons: [PlanetLook]
     var planetSize: CGFloat = 92
 
     @State private var spinning = false
@@ -120,14 +177,14 @@ struct PlanetWithMoons: View {
                     Circle()
                         .stroke(Color.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
                         .frame(width: radius * 2, height: radius * 2)
-                    PlanetView(kind: moon, animated: false)
+                    PlanetView(look: moon, animated: false)
                         .frame(width: 16, height: 16)
                         .offset(y: -radius)
                 }
                 .rotationEffect(.degrees((spinning ? 360 : 0) + Double(index) * 140))
                 .animation(.linear(duration: 14 + Double(index) * 7).repeatForever(autoreverses: false), value: spinning)
             }
-            PlanetView(kind: kind)
+            PlanetView(look: kind)
                 .frame(width: planetSize, height: planetSize)
         }
         .onAppear { spinning = true }
@@ -136,13 +193,14 @@ struct PlanetWithMoons: View {
 
 /// Zeichnet einen Planeten in einem 100×100-Raster.
 enum PlanetPainter {
-    static func draw(_ kind: PlanetKind, in context: GraphicsContext, size: CGSize, time: Double) {
+    static func draw(_ look: PlanetLook, in context: GraphicsContext, size: CGSize, time: Double) {
+        let kind = look.kind
         var ctx = context
         let scale = min(size.width, size.height) / 100
         ctx.translateBy(x: (size.width - 100 * scale) / 2, y: (size.height - 100 * scale) / 2)
         ctx.scaleBy(x: scale, y: scale)
 
-        let (light, mid, dark) = kind.palette
+        let (light, mid, dark) = look.palette
         let center = CGPoint(x: 50, y: 50)
         let sphere = Path(ellipseIn: CGRect(x: 17, y: 17, width: 66, height: 66))
 
@@ -151,12 +209,12 @@ enum PlanetPainter {
             Path(ellipseIn: CGRect(x: 6, y: 6, width: 88, height: 88)),
             with: .radialGradient(
                 Gradient(stops: [
-                    .init(color: kind.glow.opacity(0.55), location: 0.6),
-                    .init(color: kind.glow.opacity(0), location: 1),
+                    .init(color: look.glow.opacity(0.55), location: 0.6),
+                    .init(color: look.glow.opacity(0), location: 1),
                 ]),
                 center: center, startRadius: 0, endRadius: 44))
 
-        if kind == .ring { drawRing(in: ctx, front: false) }
+        if look.hasRing { drawRing(in: ctx, front: false) }
 
         // Kugel
         ctx.fill(sphere, with: .radialGradient(
@@ -176,6 +234,14 @@ enum PlanetPainter {
         surface.translateBy(x: 100, y: 0)
         drawFeatures(kind, in: surface, time: time)
 
+        // Eigene Farbe: Die Oberfläche behält ihre Struktur und nimmt den Farbton an.
+        if look.color != nil {
+            var tint = ctx
+            tint.clip(to: sphere)
+            tint.blendMode = .color
+            tint.fill(sphere, with: .color(mid))
+        }
+
         // Schattenseite
         ctx.fill(sphere, with: .radialGradient(
             Gradient(stops: [
@@ -191,7 +257,7 @@ enum PlanetPainter {
         gloss.fill(Path(ellipseIn: CGRect(x: -12, y: -7, width: 24, height: 14)), with: .color(.white.opacity(0.18)))
         ctx.stroke(Path(ellipseIn: CGRect(x: 17.5, y: 17.5, width: 65, height: 65)), with: .color(.white.opacity(0.35)), lineWidth: 0.8)
 
-        if kind == .ring { drawRing(in: ctx, front: true) }
+        if look.hasRing { drawRing(in: ctx, front: true) }
     }
 
     private static func drawRing(in context: GraphicsContext, front: Bool) {
