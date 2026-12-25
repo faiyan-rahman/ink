@@ -45,6 +45,10 @@ final class LibraryModel {
     private(set) var tabs = OpenTabs()
     /// Die eigenen, ausgeschnittenen Sticker.
     private(set) var stickers: [StickerLibrary.Item] = []
+    /// Notizbücher, die aus einer PDF entstanden sind.
+    private(set) var pdfNotebookIDs: Set<UUID> = []
+    private(set) var importStatus: String?
+    private(set) var importError: String?
 
     let userID: UUID
 
@@ -56,6 +60,9 @@ final class LibraryModel {
     private let pageEngine: SyncEngine<Page>
     private let backup: PageBackup
     private let images: ImageAssetStore
+    private let pdfRecordStore: FileSyncStore<PDFDocumentRecord>
+    private let pdfRecordEngine: SyncEngine<PDFDocumentRecord>
+    private let pdfFiles: PDFFileStore
     @ObservationIgnored private var backupDelay: Task<Void, Never>?
     @ObservationIgnored private var pagesLoaded = false
     @ObservationIgnored private var waitingForPages: Set<UUID> = []
@@ -82,6 +89,13 @@ final class LibraryModel {
             ownerID: userID,
             directory: directory.appending(path: "images"))
         PageImages.shared.store = images
+        pdfRecordStore = FileSyncStore<PDFDocumentRecord>(fileURL: directory.appending(path: "pdf_documents.json"))
+        pdfRecordEngine = SyncEngine(store: pdfRecordStore, remote: SupabaseRemoteTable<PDFDocumentRecord>(backend: backend))
+        pdfFiles = PDFFileStore(
+            blobs: SupabaseBlobStore(backend: backend),
+            ownerID: userID,
+            directory: directory.appending(path: "pdfs"))
+        PDFFiles.shared.store = pdfFiles
         if let data = UserDefaults.standard.data(forKey: Self.tabsKey(userID)),
            let stored = try? JSONDecoder().decode(OpenTabs.self, from: data) {
             tabs = stored
@@ -126,6 +140,74 @@ final class LibraryModel {
             guard !Task.isCancelled else { return }
             self?.syncNow()
         }
+    }
+
+    // MARK: PDFs
+
+    var pdfNotebooks: [Notebook] {
+        notebooks.filter { pdfNotebookIDs.contains($0.id) }
+    }
+
+    /// Erste PDF-Seite eines Notizbuchs, für die Vorschau in der Bibliothek.
+    func firstPDFPage(of notebookID: UUID) -> PDFPageRef? {
+        guard pdfNotebookIDs.contains(notebookID) else { return nil }
+        return pages.first { $0.notebookID == notebookID && $0.pdfRef != nil }?.pdfRef
+    }
+
+    /// PDFs, die nur in der Cloud liegen, auf das Gerät holen.
+    func loadPDFs(_ ids: Set<UUID>) async {
+        for id in ids {
+            _ = try? await pdfFiles.fetch(id)
+        }
+    }
+
+    func setImportStatus(_ status: String?) {
+        importStatus = status
+    }
+
+    func setImportError(_ error: String?) {
+        importError = error
+    }
+
+    /// Legt Dokument, Notizbuch und Seiten an. Gibt das Notizbuch zurück.
+    func importPDF(at url: URL, fileName: String, folderID: UUID?) async throws -> UUID {
+        let inspection = await Task.detached(priority: .userInitiated) { PDFRendering.inspect(url) }.value
+        guard let inspection else { throw DocumentImportError.unreadable }
+        guard !inspection.isLocked else { throw DocumentImportError.locked }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+
+        let plan: PDFImportPlan
+        do {
+            plan = try PDFImportPlan(
+                ownerID: userID,
+                fileName: fileName,
+                byteSize: Int64(size),
+                pageSizes: inspection.pageSizes,
+                folderID: folderID,
+                sortIndex: SortIndex.between(notebooks.map(\.sortIndex).max(), nil))
+        } catch PDFImportPlan.PlanError.noPages {
+            throw DocumentImportError.empty
+        } catch PDFImportPlan.PlanError.tooLarge {
+            throw DocumentImportError.tooLarge
+        }
+
+        do {
+            try await pdfFiles.add(fileAt: url, id: plan.record.id)
+        } catch {
+            throw DocumentImportError.unreadable
+        }
+        // Erst die Datei, dann die Einträge: Scheitert etwas, bleibt kein Notizbuch ohne PDF zurück.
+        try await pdfRecordStore.saveLocal(plan.record)
+        try await pageStore.saveLocal(all: plan.pages)
+        try await notebookStore.saveLocal(plan.notebook)
+
+        // Sofort sichtbar. Ohne diese Seiten hielte das Öffnen das Notizbuch für leer
+        // und legte ein Deckblatt an.
+        pages = (pages + plan.pages).sorted { $0.sortIndex < $1.sortIndex }
+        pdfNotebookIDs.insert(plan.notebook.id)
+        notebooks.insert(plan.notebook, at: 0)
+        await scheduler?.request()
+        return plan.notebook.id
     }
 
     // MARK: Bilder und eigene Sticker
@@ -421,9 +503,10 @@ final class LibraryModel {
             // Reihenfolge wichtig: Ordner ← Notizbücher ← Seiten.
             let folderReport = try await folderEngine.sync()
             let notebookReport = try await notebookEngine.sync()
-            let pageReport = try await pageEngine.sync() // Seiten verweisen auf Notizbücher
+            let pdfReport = try await pdfRecordEngine.sync()
+            let pageReport = try await pageEngine.sync() // Seiten verweisen auf Notizbücher und PDFs
             let failures = Array(folderReport.failures.values) + Array(notebookReport.failures.values)
-                + Array(pageReport.failures.values)
+                + Array(pdfReport.failures.values) + Array(pageReport.failures.values)
             lastSyncError = failures.first
             syncState = failures.isEmpty ? .idle(Date()) : .offline
         } catch {
@@ -456,6 +539,7 @@ final class LibraryModel {
         }
         // Bilder gehören zur Sicherung: Ohne sie wäre eine wiederhergestellte Seite unvollständig.
         let imageReport = await images.uploadPending()
+        let pdfFileReport = await pdfFiles.uploadPending()
         var libraryError: String?
         do {
             try await images.syncLibrary()
@@ -466,8 +550,9 @@ final class LibraryModel {
         PageImages.shared.retryMissing()
 
         backupSafePages = report.safeCount
-        backupWaitingPages = report.failures.count + imageReport.failures.count
-        lastBackupError = report.failures.values.first ?? imageReport.failures.values.first ?? libraryError
+        backupWaitingPages = report.failures.count + imageReport.failures.count + pdfFileReport.failures.count
+        lastBackupError = report.failures.values.first ?? imageReport.failures.values.first
+            ?? pdfFileReport.failures.values.first ?? libraryError
         if backupWaitingPages == 0, libraryError == nil { lastBackupDate = Date() }
     }
 
@@ -497,6 +582,7 @@ final class LibraryModel {
 
     private func apply(pages all: [Page]) {
         pages = all.filter { !$0.isDeleted }.sorted { $0.sortIndex < $1.sortIndex }
+        pdfNotebookIDs = Set(pages.filter { $0.pdfDocumentID != nil }.map(\.notebookID))
         if !pagesLoaded {
             pagesLoaded = true
             let waiting = waitingForPages

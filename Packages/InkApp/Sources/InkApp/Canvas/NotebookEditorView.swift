@@ -1,7 +1,13 @@
 import InkCore
+import PDFKit
 import PhotosUI
 import SwiftUI
 import UIKit
+
+/// Die Hälften bei „Seite an Seite“. Allein gibt es nur `.primary`.
+enum EditorPane: Hashable {
+    case primary, secondary
+}
 
 /// Zustand des Editors: Werkzeug, Farben, Einstellungen pro Stift, Seiten.
 /// Stift-Einstellungen und Farben merkt sich die App (UserDefaults).
@@ -39,7 +45,14 @@ final class InkEditorModel {
     /// Das Lineal (`nil` = ausgeblendet). Es bleibt beim Blättern an seinem Platz.
     private(set) var ruler: Ruler?
 
+    /// Die Hälfte, auf die Werkzeuge und Rückgängig gerade wirken.
+    private(set) var activePane = EditorPane.primary
+    /// Aktuelle Seite jeder Hälfte.
+    private(set) var panePages: [EditorPane: (index: Int, id: UUID)] = [:]
+
     @ObservationIgnored private var notebookID: UUID?
+    /// Zu welchem Notizbuch eine Seite gehört (es können zwei offen sein).
+    @ObservationIgnored private var pageNotebooks: [UUID: UUID] = [:]
     @ObservationIgnored private var canvases: [UUID: InkCanvasView] = [:]
     @ObservationIgnored private var pending: [UUID: PageContent] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -221,9 +234,31 @@ final class InkEditorModel {
         self.notebookID = notebookID
     }
 
+    /// Die andere Hälfte wird aktiv. Auswahlen gelten nur in einer.
+    func activate(_ pane: EditorPane) {
+        guard pane != activePane else { return }
+        currentCanvas?.clearSelection()
+        currentCanvas?.deselectElement()
+        hasSelection = false
+        selectedElement = nil
+        activePane = pane
+        if let page = panePages[pane] {
+            currentPageIndex = page.index
+            currentPageID = page.id
+        }
+        refreshHistory()
+    }
+
+    func closeSecondaryPane() {
+        activate(.primary)
+        panePages[.secondary] = nil
+    }
+
     /// Der Pager hat eine Seite geladen.
-    func attach(_ canvas: InkCanvasView, pageID: UUID) {
+    func attach(_ canvas: InkCanvasView, pageID: UUID, pane: EditorPane, notebookID: UUID) {
+        pageNotebooks[pageID] = notebookID
         canvases[pageID] = canvas
+        canvas.onActivate = { [weak self] in self?.activate(pane) }
         applyTools(to: canvas)
         canvas.onChange = { [weak self] document in
             self?.documentChanged(document, pageID: pageID)
@@ -252,7 +287,9 @@ final class InkEditorModel {
         canvases[pageID] = nil
     }
 
-    func setCurrentPage(index: Int, id: UUID) {
+    func setCurrentPage(index: Int, id: UUID, pane: EditorPane) {
+        panePages[pane] = (index, id)
+        guard pane == activePane else { return }
         if id != currentPageID {
             currentCanvas?.clearSelection()
             currentCanvas?.deselectElement()
@@ -356,7 +393,8 @@ final class InkEditorModel {
 
     /// Was gerade auf einer Seite liegt (offen, noch ungespeichert oder aus der Datei).
     func pageContent(for page: Page) -> PageContent {
-        canvases[page.id]?.document.content ?? content(for: page.id)
+        pageNotebooks[page.id] = page.notebookID
+        return canvases[page.id]?.document.content ?? content(for: page.id)
     }
 
     /// Vorschaubild einer Seite (Papier + Striche).
@@ -369,7 +407,17 @@ final class InkEditorModel {
         return renderer.image { context in
             let cg = context.cgContext
             cg.scaleBy(x: scale, y: scale)
-            PaperRenderer.draw(spec, in: cg, size: size, dirty: CGRect(origin: .zero, size: size))
+            if let ref = page.pdfRef {
+                if let url = PDFFiles.shared.localURL(for: ref.documentID),
+                   let source = PDFDocument(url: url)?.page(at: ref.pageIndex) {
+                    PDFRendering.draw(source, in: cg, size: size)
+                } else {
+                    cg.setFillColor(UIColor.white.cgColor)
+                    cg.fill(CGRect(origin: .zero, size: size))
+                }
+            } else {
+                PaperRenderer.draw(spec, in: cg, size: size, dirty: CGRect(origin: .zero, size: size))
+            }
             for stroke in content.strokes {
                 InkRenderer.fill(InkRenderer.path(for: stroke), stroke: stroke, in: cg)
             }
@@ -393,7 +441,7 @@ final class InkEditorModel {
     }
 
     private func fileURL(for pageID: UUID) -> URL? {
-        notebookID.map { Self.pageFileURL(notebookID: $0, pageID: pageID) }
+        (pageNotebooks[pageID] ?? notebookID).map { Self.pageFileURL(notebookID: $0, pageID: pageID) }
     }
 
     static func pageFileURL(notebookID: UUID, pageID: UUID) -> URL {
@@ -486,6 +534,8 @@ struct NotebookWorkspace: View {
     let model: LibraryModel
 
     @State private var activeID: UUID
+    /// Das zweite Notizbuch bei „Seite an Seite“.
+    @State private var secondaryID: UUID?
     @Environment(\.dismiss) private var dismiss
 
     init(model: LibraryModel, notebookID: UUID) {
@@ -497,14 +547,21 @@ struct NotebookWorkspace: View {
         NotebookEditorView(
             model: model,
             notebookID: activeID,
-            onSelectNotebook: { activeID = $0 },
+            secondaryID: $secondaryID,
+            onSelectNotebook: { id in
+                // Dasselbe Notizbuch kann nicht in beiden Hälften liegen.
+                if id == secondaryID { secondaryID = nil }
+                activeID = id
+            },
             onCloseNotebook: close)
             .id(activeID) // eigener Editor-Zustand für jedes Notizbuch
     }
 
     private func close(_ notebookID: UUID) {
         let next = model.closeTab(notebookID)
+        if notebookID == secondaryID { secondaryID = nil }
         guard notebookID == activeID else { return }
+        if next == secondaryID { secondaryID = nil }
         if let next {
             activeID = next
         } else {
@@ -583,11 +640,17 @@ struct NotebookTabStrip: View {
 struct NotebookEditorView: View {
     let model: LibraryModel
     let notebookID: UUID
+    @Binding var secondaryID: UUID?
     let onSelectNotebook: (UUID) -> Void
     let onCloseNotebook: (UUID) -> Void
 
     @State private var editor = InkEditorModel()
     @State private var jumpTo: UUID?
+    @State private var jumpSecondary: UUID?
+    @State private var splitRatio: CGFloat = 0.5
+    @State private var splitDragStart: CGFloat?
+    @State private var showSplitPicker = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showPages = false
     @State private var pagesTab = PageOverviewTab.pages
     @State private var showExport = false
@@ -596,34 +659,113 @@ struct NotebookEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    var body: some View {
-        let notebook = model.notebook(notebookID)
-        let pages = model.pages(in: notebookID)
+    /// Das Notizbuch der aktiven Hälfte: Darauf wirken obere Leiste und Seitenaktionen.
+    private var activeNotebookID: UUID {
+        editor.activePane == .secondary ? (secondaryID ?? notebookID) : notebookID
+    }
+
+    private func pageInfos(for id: UUID) -> [NotebookPagerView.PageInfo] {
+        let notebook = model.notebook(id)
         let cover = notebook.map(CoverStyle.of) ?? .nebula
         let title = notebook?.title ?? ""
-        let infos = pages.map { page in
-            NotebookPagerView.PageInfo(
+        return model.pages(in: id).map { page in
+            let isCover = page.template == PaperSpec.coverTemplate
+            let pdf = page.pdfRef
+            return NotebookPagerView.PageInfo(
                 id: page.id,
                 size: CGSize(width: page.width, height: page.height),
-                paper: page.template == PaperSpec.coverTemplate ? nil : PaperSpec(encoded: page.template),
+                paper: isCover || pdf != nil ? nil : PaperSpec(encoded: page.template),
                 cover: cover,
-                title: title)
+                title: title,
+                pdf: pdf)
         }
+    }
+
+    private func jump(to pageID: UUID) {
+        if editor.activePane == .secondary {
+            jumpSecondary = pageID
+        } else {
+            jumpTo = pageID
+        }
+    }
+
+    private func paneLabel(_ pane: EditorPane, notebookID id: UUID) -> String {
+        NotebookIndex.pageLabel(index: editor.panePages[pane]?.index ?? 0, pages: model.pages(in: id))
+    }
+
+    /// Eine Hälfte: Seiten wischen, bei zwei Hälften mit kleinem Kopf darüber.
+    private func pane(_ pane: EditorPane, notebookID id: UUID, jumpTo binding: Binding<UUID?>) -> some View {
+        NotebookPagerRepresentable(
+            editor: editor,
+            pane: pane,
+            notebookID: id,
+            pages: pageInfos(for: id),
+            jumpTo: binding)
+            .overlay(alignment: .top) {
+                if secondaryID != nil {
+                    PaneHeader(
+                        title: model.notebook(id)?.title ?? "",
+                        pageLabel: paneLabel(pane, notebookID: id),
+                        isActive: editor.activePane == pane,
+                        onActivate: { editor.activate(pane) },
+                        onClose: pane == .secondary ? closeSecondary : nil)
+                        .padding(.top, 66)
+                }
+            }
+    }
+
+    private func closeSecondary() {
+        editor.saveNow()
+        editor.closeSecondaryPane()
+        secondaryID = nil
+    }
+
+    private var panes: some View {
+        GeometryReader { proxy in
+            let handle: CGFloat = 14
+            let total = proxy.size.width
+            HStack(spacing: 0) {
+                pane(.primary, notebookID: notebookID, jumpTo: $jumpTo)
+                    .frame(width: secondaryID == nil ? total : max(0, total * splitRatio - handle / 2))
+                if let secondaryID {
+                    SplitHandle()
+                        .frame(width: handle)
+                        .gesture(
+                            DragGesture(coordinateSpace: .global)
+                                .onChanged { value in
+                                    let start = splitDragStart ?? splitRatio
+                                    splitDragStart = start
+                                    splitRatio = min(0.7, max(0.3, start + value.translation.width / max(1, total)))
+                                }
+                                .onEnded { _ in splitDragStart = nil })
+                    pane(.secondary, notebookID: secondaryID, jumpTo: $jumpSecondary)
+                        .id(secondaryID)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let activeID = activeNotebookID
+        let notebook = model.notebook(activeID)
+        let pages = model.pages(in: activeID)
+        let title = notebook?.title ?? ""
+        let currentPage = pages.first(where: { $0.id == editor.currentPageID })
         ZStack(alignment: .bottom) {
-            NotebookPagerRepresentable(editor: editor, pages: infos, jumpTo: $jumpTo)
+            panes
                 .ignoresSafeArea(edges: .bottom)
             ToolDock(editor: editor, model: model)
         }
         .overlay(alignment: .top) {
             EditorTopBar(
                 title: title,
-                pageLabel: pageLabel(count: pages.count),
+                pageLabel: NotebookIndex.pageLabel(index: editor.currentPageIndex, pages: pages),
                 editor: editor,
                 model: model,
                 notebookID: notebookID,
                 onSelectNotebook: onSelectNotebook,
                 onCloseNotebook: onCloseNotebook,
-                canDeletePage: editor.currentPageIndex > 0,
+                canDeletePage: currentPage.map { $0.template != PaperSpec.coverTemplate } ?? false,
                 onBack: {
                     editor.deselectElement()
                     editor.saveNow()
@@ -637,13 +779,22 @@ struct NotebookEditorView: View {
                     pagesTab = .sections
                     showPages = true
                 },
-                currentPage: pages.first { $0.id == editor.currentPageID },
+                currentPage: currentPage,
                 onToggleBookmark: { page in model.setBookmark(!page.isBookmarked, on: page) },
                 onNameSection: { page in
                     sectionName = page.sectionTitle ?? ""
                     namingPage = page
                 },
                 onExport: { showExport = true },
+                canSplit: sizeClass != .compact,
+                isSplit: secondaryID != nil,
+                onToggleSplit: {
+                    if secondaryID == nil {
+                        showSplitPicker = true
+                    } else {
+                        closeSecondary()
+                    }
+                },
                 onAddPage: { addPage(after: editor.currentPageID) },
                 onAddPageAtEnd: { addPage(after: nil) },
                 onDeletePage: { deleteCurrent(in: pages) })
@@ -655,14 +806,19 @@ struct NotebookEditorView: View {
         .sheet(isPresented: $showPages) {
             PageOverviewSheet(
                 model: model,
-                notebookID: notebookID,
+                notebookID: activeID,
                 editor: editor,
                 initialTab: pagesTab,
-                onSelect: { jumpTo = $0 },
+                onSelect: { jump(to: $0) },
                 onAdd: { addPage(after: nil) })
         }
         .sheet(isPresented: $showExport) {
-            PDFExportSheet(model: model, notebookID: notebookID, editor: editor)
+            PDFExportSheet(model: model, notebookID: activeID, editor: editor)
+        }
+        .sheet(isPresented: $showSplitPicker) {
+            SplitPickerSheet(model: model, excluding: notebookID) { id in
+                secondaryID = id
+            }
         }
         .alert(
             "Kapitel benennen",
@@ -685,13 +841,23 @@ struct NotebookEditorView: View {
             model.ensurePages(for: notebookID)
             if let notebook { model.markOpened(notebook) }
         }
-        .onChange(of: pages.map(\.id), initial: true) { _, ids in
+        // Nur die Hauptseite: Alte Dateien gehören nie in die zweite Hälfte.
+        .onChange(of: model.pages(in: notebookID).map(\.id), initial: true) { _, ids in
             if ids.count > 1 { editor.migrateLegacyPage(to: ids[1]) }
         }
         .onChange(of: scenePhase) { _, phase in
             // Die App kann jederzeit beendet werden: Seite schreiben und sichern.
             if phase != .active { editor.saveNow() }
             if phase == .background { model.syncNow() }
+        }
+        .onChange(of: secondaryID, initial: true) { _, id in
+            guard let id else { return }
+            model.ensurePages(for: id)
+            if let opened = model.notebook(id) { model.markOpened(opened) }
+        }
+        .onChange(of: secondaryID.flatMap { model.notebook($0) } == nil) { _, gone in
+            // Notizbuch der zweiten Hälfte wurde gelöscht.
+            if gone, secondaryID != nil { closeSecondary() }
         }
         .onDisappear {
             editor.deselectElement()
@@ -704,12 +870,8 @@ struct NotebookEditorView: View {
         }
     }
 
-    private func pageLabel(count: Int) -> String {
-        editor.currentPageIndex == 0 ? "Deckblatt" : "Seite \(editor.currentPageIndex) von \(max(1, count - 1))"
-    }
-
     private func addPage(after pageID: UUID?) {
-        jumpTo = model.addPage(to: notebookID, after: pageID)
+        jump(to: model.addPage(to: activeNotebookID, after: pageID))
     }
 
     private func deleteCurrent(in pages: [Page]) {
@@ -718,17 +880,130 @@ struct NotebookEditorView: View {
     }
 }
 
+/// Griff zwischen den Hälften: ziehen verteilt den Platz neu.
+struct SplitHandle: View {
+    var body: some View {
+        ZStack {
+            Color.clear
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 4, height: 56)
+        }
+        .contentShape(Rectangle())
+        .accessibilityLabel("Platz zwischen den Hälften verteilen")
+    }
+}
+
+/// Kopf einer Hälfte: zeigt, was offen ist und welche Hälfte gerade aktiv ist.
+struct PaneHeader: View {
+    let title: String
+    let pageLabel: String
+    let isActive: Bool
+    let onActivate: () -> Void
+    let onClose: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onActivate) {
+                HStack(spacing: 6) {
+                    Text(title.isEmpty ? "Ohne Titel" : title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Text(pageLabel)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Zweite Hälfte schließen")
+            }
+        }
+        .foregroundStyle(isActive ? Esro.indigo : Color.primary)
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(isActive ? Esro.indigo.opacity(0.16) : Color.clear, in: Capsule())
+        .esroGlass(in: Capsule())
+        .frame(maxWidth: 340)
+    }
+}
+
+/// Auswahl für die zweite Hälfte: zuletzt benutzte zuerst.
+struct SplitPickerSheet: View {
+    let model: LibraryModel
+    let excluding: UUID
+    let onPick: (UUID) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var choices: [Notebook] {
+        let recent = model.recent.filter { $0.id != excluding }
+        let known = Set(recent.map(\.id))
+        return recent + model.notebooks.filter { $0.id != excluding && !known.contains($0.id) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if choices.isEmpty {
+                    ContentUnavailableView(
+                        "Nichts zum Öffnen",
+                        systemImage: "rectangle.split.2x1",
+                        description: Text("Lege ein zweites Notizbuch an oder importiere eine PDF."))
+                } else {
+                    List(choices) { notebook in
+                        Button {
+                            onPick(notebook.id)
+                            dismiss()
+                        } label: {
+                            Label(
+                                notebook.title.isEmpty ? "Ohne Titel" : notebook.title,
+                                systemImage: model.pdfNotebookIDs.contains(notebook.id) ? "doc.richtext" : "book.closed")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Seite an Seite öffnen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 struct NotebookPagerRepresentable: UIViewRepresentable {
     let editor: InkEditorModel
+    let pane: EditorPane
+    let notebookID: UUID
     let pages: [NotebookPagerView.PageInfo]
     @Binding var jumpTo: UUID?
 
     func makeUIView(context: Context) -> NotebookPagerView {
         let pager = NotebookPagerView(frame: .zero)
-        pager.provideCanvas = { [weak editor] canvas, id in editor?.attach(canvas, pageID: id) }
+        let pane = pane, notebookID = notebookID
+        pager.provideCanvas = { [weak editor] canvas, id in
+            editor?.attach(canvas, pageID: id, pane: pane, notebookID: notebookID)
+        }
         pager.releaseCanvas = { [weak editor] id in editor?.release(pageID: id) }
-        pager.onPageChange = { [weak editor] index, id in editor?.setCurrentPage(index: index, id: id) }
+        pager.onPageChange = { [weak editor] index, id in editor?.setCurrentPage(index: index, id: id, pane: pane) }
         return pager
+    }
+
+    static func dismantleUIView(_ pager: NotebookPagerView, coordinator: ()) {
+        pager.releaseAll()
     }
 
     func updateUIView(_ pager: NotebookPagerView, context: Context) {
@@ -1502,6 +1777,9 @@ struct EditorTopBar: View {
     let onToggleBookmark: (Page) -> Void
     let onNameSection: (Page) -> Void
     let onExport: () -> Void
+    let canSplit: Bool
+    let isSplit: Bool
+    let onToggleSplit: () -> Void
     let onAddPage: () -> Void
     let onAddPageAtEnd: () -> Void
     let onDeletePage: () -> Void
@@ -1557,6 +1835,12 @@ struct EditorTopBar: View {
                 .foregroundStyle(currentPage.isBookmarked ? Esro.indigo : Color.primary)
             }
             barButton("Neue Seite", systemImage: "plus", action: onAddPage)
+            if canSplit {
+                barButton(
+                    isSplit ? "Zweite Hälfte schließen" : "Seite an Seite",
+                    systemImage: isSplit ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
+                    action: onToggleSplit)
+            }
 
             Menu {
                 Button("Neue Seite danach", systemImage: "doc.badge.plus", action: onAddPage)

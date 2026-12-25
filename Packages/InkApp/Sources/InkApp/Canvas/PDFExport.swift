@@ -21,13 +21,22 @@ enum NotebookPDF {
     static func write(_ options: Options, contents: (Page) -> PageContent, to url: URL) throws {
         let first = options.pages.first
         let bounds = CGRect(x: 0, y: 0, width: first?.width ?? Page.a4.width, height: first?.height ?? Page.a4.height)
+        var sources: [UUID: PDFDocument] = [:]
         try UIGraphicsPDFRenderer(bounds: bounds).writePDF(to: url) { context in
             for page in options.pages {
                 let size = CGSize(width: page.width, height: page.height)
                 let rect = CGRect(origin: .zero, size: size)
                 context.beginPage(withBounds: rect, pageInfo: [:])
                 let ctx = context.cgContext
-                if page.template == PaperSpec.coverTemplate {
+                if let ref = page.pdfRef {
+                    // Die Original-PDF bleibt Vektor: Text bleibt scharf und auswählbar.
+                    if sources[ref.documentID] == nil, let url = PDFFiles.shared.localURL(for: ref.documentID) {
+                        sources[ref.documentID] = PDFDocument(url: url)
+                    }
+                    if let source = sources[ref.documentID]?.page(at: ref.pageIndex) {
+                        PDFRendering.draw(source, in: ctx, size: size)
+                    }
+                } else if page.template == PaperSpec.coverTemplate {
                     drawCover(options, size: size)
                 } else if options.includesPaper {
                     PaperRenderer.draw(PaperSpec(encoded: page.template), in: ctx, size: size, dirty: rect)
@@ -108,14 +117,14 @@ struct PDFExportSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    if range == .all {
+                    if range == .all, NotebookIndex.hasCover(model.pages(in: notebookID)) {
                         Toggle("Deckblatt", isOn: $includesCover).tint(Esro.indigo)
                     }
                 }
                 Section {
                     Toggle("Papier mitdrucken", isOn: $includesPaper).tint(Esro.indigo)
                 } footer: {
-                    Text("Aus: nur deine Schrift auf Weiß, ohne Linien, Raster und Papierfarbe.")
+                    Text("Aus: deine Schrift auf Weiß, ohne Linien, Raster und Papierfarbe. PDF-Seiten bleiben immer erhalten.")
                 }
                 Section {
                     if isWorking {
@@ -179,6 +188,14 @@ struct PDFExportSheet: View {
         // Bilder holen, die nur in der Cloud liegen.
         let imageIDs = Set(pages.flatMap { editor.pageContent(for: $0).elements.compactMap(\.imageID) })
         await model.loadImages(imageIDs)
+        // Dasselbe für die Original-PDFs.
+        let pdfIDs = Set(pages.compactMap(\.pdfDocumentID))
+        await model.loadPDFs(pdfIDs)
+        let missingPDFs = pdfIDs.filter { PDFFiles.shared.localURL(for: $0) == nil }.count
+        guard missingPDFs == 0 else {
+            message = "Die Original-PDF ist gerade nicht erreichbar. Prüfe die Verbindung und versuche es erneut."
+            return
+        }
         // Einen Moment geben, damit der Fortschritt zu sehen ist: Das Zeichnen blockiert kurz.
         try? await Task.sleep(for: .milliseconds(60))
 

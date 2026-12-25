@@ -9,6 +9,7 @@ struct LibraryGrid: View {
     let zoom: Namespace.ID
     let onSelect: (LibrarySelection) -> Void
     let onNew: (LibrarySheet) -> Void
+    let onImport: () -> Void
 
     private var folder: Folder? {
         guard case .folder(let id) = selection else { return nil }
@@ -21,6 +22,7 @@ struct LibraryGrid: View {
         switch selection {
         case .all: return "Alle Notizbücher"
         case .recent: return "Zuletzt geöffnet"
+        case .pdfs: return "PDFs"
         case .trash: return "Papierkorb"
         case .folder: return folder?.name ?? "Planet"
         }
@@ -30,7 +32,7 @@ struct LibraryGrid: View {
         switch selection {
         case .all: return model.planets
         case .folder(let id): return model.moons(of: id)
-        case .recent, .trash: return []
+        case .recent, .pdfs, .trash: return []
         }
     }
 
@@ -38,6 +40,7 @@ struct LibraryGrid: View {
         switch selection {
         case .all: return model.notebooks
         case .recent: return model.recent
+        case .pdfs: return model.pdfNotebooks
         case .trash: return model.deletedNotebooks
         case .folder(let id): return model.notebooks(in: id)
         }
@@ -96,11 +99,11 @@ struct LibraryGrid: View {
                 }
 
                 if !books.isEmpty {
-                    SectionTitle(text: "NOTIZBÜCHER")
+                    SectionTitle(text: selection == .pdfs ? "PDFS" : "NOTIZBÜCHER")
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 24)], spacing: 28) {
                         ForEach(books) { notebook in
                             if selection == .trash {
-                                BookCell(notebook: notebook)
+                                BookCell(notebook: notebook, pdf: model.firstPDFPage(of: notebook.id))
                                     .opacity(0.7)
                                     .contextMenu {
                                         Button("Wiederherstellen", systemImage: "arrow.uturn.backward") {
@@ -109,7 +112,7 @@ struct LibraryGrid: View {
                                     }
                             } else {
                                 NavigationLink(value: NotebookRoute(id: notebook.id)) {
-                                    BookCell(notebook: notebook)
+                                    BookCell(notebook: notebook, pdf: model.firstPDFPage(of: notebook.id))
                                         .zoomSource(id: notebook.id, in: zoom)
                                 }
                                 .buttonStyle(PressableStyle())
@@ -142,6 +145,7 @@ struct LibraryGrid: View {
                         Button("Notizbuch", systemImage: "book.closed") {
                             onNew(.newNotebook(folderID: folder?.id))
                         }
+                        Button("PDF oder Word importieren", systemImage: "doc.badge.plus", action: onImport)
                         if !isMoon {
                             Button(folder == nil ? "Planet" : "Mond", systemImage: "circle.circle") {
                                 onNew(.newFolder(parentID: folder?.id))
@@ -162,6 +166,8 @@ struct LibraryGrid: View {
             AstronautEmptyState(title: "Willkommen an Bord", message: "Lege über „Neu“ deinen ersten Planeten\noder dein erstes Notizbuch an.")
         case .recent:
             AstronautEmptyState(title: "Noch nichts geöffnet", message: "Zuletzt geöffnete Notizbücher erscheinen hier.")
+        case .pdfs:
+            AstronautEmptyState(title: "Noch keine PDFs", message: "Tippe auf „Neu“ und importiere eine PDF\noder eine Word-Datei, um darauf zu schreiben.")
         case .trash:
             AstronautEmptyState(title: "Alles aufgeräumt", message: "Der Papierkorb ist leer.")
         case .folder:
@@ -247,10 +253,16 @@ struct PlanetTile: View {
 
 struct BookCell: View {
     let notebook: Notebook
+    /// Bei PDF-Notizbüchern die erste Seite statt des Covers.
+    var pdf: PDFPageRef?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            NotebookCoverView(style: CoverStyle.of(notebook), title: notebook.title)
+            if let pdf {
+                PDFThumbnailView(ref: pdf)
+            } else {
+                NotebookCoverView(style: CoverStyle.of(notebook), title: notebook.title)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(notebook.title.isEmpty ? "Ohne Titel" : notebook.title)
                     .font(.subheadline.weight(.semibold))

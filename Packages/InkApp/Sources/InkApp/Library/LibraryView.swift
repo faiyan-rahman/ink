@@ -34,7 +34,7 @@ struct LibraryView: View {
 }
 
 enum LibrarySelection: Hashable {
-    case all, recent, trash
+    case all, recent, pdfs, trash
     case folder(UUID)
 }
 
@@ -60,6 +60,7 @@ struct LibraryShell: View {
     @State private var path = NavigationPath()
     @State private var sheet: LibrarySheet?
     @State private var columns: NavigationSplitViewVisibility = .automatic
+    @State private var showImporter = false
     @Namespace private var zoom
 
     var body: some View {
@@ -77,7 +78,8 @@ struct LibraryShell: View {
                     selection: selection ?? .all,
                     zoom: zoom,
                     onSelect: { selection = $0 },
-                    onNew: { sheet = $0 }
+                    onNew: { sheet = $0 },
+                    onImport: { showImporter = true }
                 )
                 .navigationDestination(for: NotebookRoute.self) { route in
                     NotebookWorkspace(model: model, notebookID: route.id)
@@ -86,6 +88,26 @@ struct LibraryShell: View {
             }
         }
         .tint(Esro.indigo)
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: ImportableTypes.all, allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { importFiles(urls) }
+        }
+        // „Öffnen in EsroNote“ aus der Dateien-App, Safari oder Mail.
+        .onOpenURL { url in importFiles([url]) }
+        .overlay {
+            if let status = model.importStatus {
+                ProgressView(status)
+                    .padding(22)
+                    .esroGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+        .alert(
+            "Import nicht möglich",
+            isPresented: Binding(get: { model.importError != nil }, set: { if !$0 { model.setImportError(nil) } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.importError ?? "")
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .newFolder(let parentID):
@@ -108,6 +130,21 @@ struct LibraryShell: View {
     }
 }
 
+// MARK: - Import
+
+extension LibraryShell {
+    /// Eine einzelne Datei öffnet sich gleich, mehrere landen in der Bibliothek.
+    fileprivate func importFiles(_ urls: [URL]) {
+        var folderID: UUID?
+        if case .folder(let id) = selection { folderID = id }
+        Task {
+            guard let notebookID = await model.importDocuments(urls, folderID: folderID), urls.count == 1 else { return }
+            path = NavigationPath()
+            path.append(NotebookRoute(id: notebookID))
+        }
+    }
+}
+
 // MARK: - Seitenleiste
 
 struct LibrarySidebar: View {
@@ -123,6 +160,8 @@ struct LibrarySidebar: View {
                     .tag(LibrarySelection.all)
                 SidebarRow(title: "Zuletzt geöffnet", systemImage: "clock", count: nil)
                     .tag(LibrarySelection.recent)
+                SidebarRow(title: "PDFs", systemImage: "doc.richtext", count: model.pdfNotebooks.count)
+                    .tag(LibrarySelection.pdfs)
             }
             Section("Planeten") {
                 ForEach(model.planets) { planet in

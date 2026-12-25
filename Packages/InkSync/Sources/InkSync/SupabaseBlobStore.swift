@@ -38,10 +38,11 @@ public struct SupabaseBlobStore: BlobStore {
             )
     }
 
-    /// Der Bilder-Bucket nimmt nur echte Bildtypen an.
+    /// Die Buckets für Bilder und PDFs nehmen nur ihre echten Dateitypen an.
     private static func contentType(for path: StoragePath) -> String {
         if path.path.hasSuffix(".png") { return "image/png" }
         if path.path.hasSuffix(".jpg") { return "image/jpeg" }
+        if path.path.hasSuffix(".pdf") { return "application/pdf" }
         return "application/octet-stream"
     }
 

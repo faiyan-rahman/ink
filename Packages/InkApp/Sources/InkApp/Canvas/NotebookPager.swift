@@ -12,10 +12,12 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
     struct PageInfo: Equatable {
         let id: UUID
         let size: CGSize
-        /// `nil` = Deckblatt
+        /// `nil` = Deckblatt oder PDF-Seite
         let paper: PaperSpec?
         let cover: CoverStyle
         let title: String
+        /// Liegt eine PDF-Seite unter der Zeichenfläche?
+        var pdf: PDFPageRef?
     }
 
     /// Eine Seite wurde geladen – Striche und Werkzeug setzen.
@@ -148,7 +150,9 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
 
     private func load(_ info: PageInfo) {
         var cover: UIView?
-        if info.paper == nil {
+        if let pdf = info.pdf {
+            cover = PDFPageBackgroundView(ref: pdf, pageSize: info.size)
+        } else if info.paper == nil {
             let host = UIHostingController(rootView: CoverPageView(style: info.cover, title: info.title))
             host.view.backgroundColor = .clear
             host.view.isUserInteractionEnabled = false
@@ -167,6 +171,11 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
         provideCanvas?(page.canvas, info.id)
     }
 
+    /// Alles speichern und freigeben, bevor die Ansicht verschwindet.
+    func releaseAll() {
+        for id in Array(loaded.keys) { unload(id) }
+    }
+
     private func unload(_ id: UUID) {
         guard let page = loaded.removeValue(forKey: id) else { return }
         releaseCanvas?(id)
@@ -183,6 +192,7 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
     /// Trägt den Schatten (der Inhalt darin hat runde Ecken).
     let pageView = UIView()
     let canvas: InkCanvasView
+    private let pdfBackground: PDFPageBackgroundView?
     var onZoomChanged: (@MainActor (Bool) -> Void)?
 
     var fingerDrawing = false {
@@ -199,6 +209,7 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
     init(pageSize: CGSize, cover: UIView?) {
         pageView.frame = CGRect(origin: .zero, size: pageSize)
         canvas = InkCanvasView(frame: pageView.bounds)
+        pdfBackground = cover as? PDFPageBackgroundView
         super.init(frame: .zero)
         delegate = self
 
@@ -252,11 +263,14 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
         lastBoundsSize = bounds.size
         let page = pageView.bounds.size
         // Ganze Seite sichtbar – oben Platz für die Leiste, unten für die Werkzeuge
+        // Lag die Seite passend im Bild, bleibt das auch so, wenn der Platz sich ändert
+        // (Drehen des iPads, Seite an Seite).
+        let wasFitted = abs(zoomScale - fitScale) < 0.001 || zoomScale == 1
         fitScale = min((bounds.width - 48) / page.width, (bounds.height - 176) / page.height)
         minimumZoomScale = fitScale * 0.6 // kurz kleiner ziehen geht, dann federt es zurück
         maximumZoomScale = max(fitScale * 5, 3)
-        if zoomScale < fitScale || zoomScale == 1 { zoomScale = fitScale }
-        canvas.updateResolution(zoom: zoomScale)
+        if zoomScale < fitScale || wasFitted { zoomScale = fitScale }
+        updateResolution(zoom: zoomScale)
         centerPage()
     }
 
@@ -272,12 +286,17 @@ final class PageScrollView: UIScrollView, UIScrollViewDelegate {
         if scale < fitScale {
             // Zurück an ihren Platz
             setZoomScale(fitScale, animated: true)
-            canvas.updateResolution(zoom: fitScale)
+            updateResolution(zoom: fitScale)
             onZoomChanged?(false)
             return
         }
-        canvas.updateResolution(zoom: scale)
+        updateResolution(zoom: scale)
         onZoomChanged?(scale > fitScale * 1.05)
+    }
+
+    private func updateResolution(zoom: CGFloat) {
+        canvas.updateResolution(zoom: zoom)
+        pdfBackground?.updateResolution(pixelsPerPoint: traitCollection.displayScale * max(zoom, 1))
     }
 
     private func centerPage() {

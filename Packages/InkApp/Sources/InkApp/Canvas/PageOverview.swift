@@ -122,9 +122,10 @@ struct PageOverviewSheet: View {
     }
 
     private func caption(index: Int, page: Page) -> String {
-        if index == 0 { return "Deckblatt" }
-        if let title = page.sectionTitle { return "\(index) · \(title)" }
-        return "\(index)"
+        if page.template == PaperSpec.coverTemplate { return "Deckblatt" }
+        let number = NotebookIndex.hasCover(model.pages(in: notebookID)) ? index : index + 1
+        if let title = page.sectionTitle { return "\(number) · \(title)" }
+        return "\(number)"
     }
 
     private var pageGrid: some View {
@@ -159,7 +160,7 @@ struct PageOverviewSheet: View {
                         }
                         .buttonStyle(PressableStyle())
                         .contextMenu {
-                            if index > 0 {
+                            if page.template != PaperSpec.coverTemplate {
                                 Button(
                                     page.isBookmarked ? "Lesezeichen entfernen" : "Lesezeichen setzen",
                                     systemImage: page.isBookmarked ? "bookmark.slash" : "bookmark"

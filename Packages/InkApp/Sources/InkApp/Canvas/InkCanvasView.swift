@@ -65,6 +65,8 @@ final class InkCanvasView: UIView {
         }
     }
     var onRulerChange: (@MainActor (Ruler) -> Void)?
+    /// Die Seite wurde berührt: Bei „Seite an Seite“ wird ihre Hälfte die aktive.
+    var onActivate: (@MainActor () -> Void)?
 
     private(set) var document = InkDocument()
     private var pathCache: [UUID: CGPath] = [:]
@@ -547,6 +549,7 @@ final class InkCanvasView: UIView {
     // MARK: Berührungen
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onActivate?()
         guard activeTouch == nil,
               let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette || tool == .elements || tool == .laser })
         else { return }

@@ -4,7 +4,7 @@ import Foundation
 public enum NotebookIndex {
     public struct Entry: Identifiable, Equatable, Sendable {
         public let id: UUID
-        /// Wie in der App: Das Deckblatt zählt nicht, die erste Seite ist 1.
+        /// Wie in der App: Ein Deckblatt zählt nicht, die erste Seite ist immer 1.
         public let pageNumber: Int
         public let title: String?
         public let isBookmarked: Bool
@@ -14,14 +14,28 @@ public enum NotebookIndex {
     }
 
     /// Alle Seiten mit Kapitelname oder Lesezeichen, in Seitenreihenfolge.
-    /// - Parameter pages: nach Reihenfolge sortiert, das Deckblatt zuerst.
+    /// - Parameter pages: nach Reihenfolge sortiert, ein Deckblatt zuerst.
     public static func entries(in pages: [Page]) -> [Entry] {
-        pages.enumerated().compactMap { index, page in
+        let firstNumber = hasCover(pages) ? 0 : 1
+        return pages.enumerated().compactMap { index, page in
             guard page.template != PaperSpec.coverTemplate,
                   page.sectionTitle != nil || page.isBookmarked
             else { return nil }
-            return Entry(id: page.id, pageNumber: index, title: page.sectionTitle, isBookmarked: page.isBookmarked)
+            return Entry(id: page.id, pageNumber: index + firstNumber, title: page.sectionTitle, isBookmarked: page.isBookmarked)
         }
+    }
+
+    /// PDF-Notizbücher haben kein Deckblatt.
+    public static func hasCover(_ pages: [Page]) -> Bool {
+        pages.first?.template == PaperSpec.coverTemplate
+    }
+
+    /// Anzeige der aktuellen Seite, z. B. „Seite 3 von 12“.
+    public static func pageLabel(index: Int, pages: [Page]) -> String {
+        let cover = hasCover(pages)
+        if cover, index == 0 { return "Deckblatt" }
+        let number = cover ? index : index + 1
+        return "Seite \(number) von \(max(1, cover ? pages.count - 1 : pages.count))"
     }
 
     public static func sections(in pages: [Page]) -> [Entry] {

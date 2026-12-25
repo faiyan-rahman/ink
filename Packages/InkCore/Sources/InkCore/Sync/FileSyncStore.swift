@@ -65,6 +65,20 @@ public actor FileSyncStore<Record: SyncableRecord>: SyncStore {
 
     // MARK: Zusätzlich
 
+    /// Viele Datensätze auf einmal, zum Beispiel alle Seiten einer PDF.
+    /// Schreibt die Datei nur einmal statt einmal pro Datensatz.
+    public func saveLocal(all records: [Record]) throws {
+        for record in records {
+            var updated = record
+            if let current = entries[record.id]?.record {
+                updated.version = current.version
+                updated.updatedAt = current.updatedAt
+            }
+            entries[record.id] = LocalEntry(record: updated, isDirty: true)
+        }
+        try persist()
+    }
+
     public func allEntries() -> [LocalEntry<Record>] {
         Array(entries.values)
     }
