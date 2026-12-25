@@ -39,7 +39,7 @@ struct LibraryView: View {
 }
 
 enum LibrarySelection: Hashable {
-    case all, recent, pdfs, study, habits, planner, knowledge, trash
+    case all, recent, pdfs, study, habits, planner, knowledge, shelf, trash
     case folder(UUID)
 }
 
@@ -109,6 +109,8 @@ struct LibraryShell: View {
                         HabitsView(study: model.study)
                     } else if selection == .planner {
                         PlannerView(study: model.study)
+                    } else if selection == .shelf {
+                        VitrineView(model: model)
                     } else if selection == .knowledge {
                         KnowledgeMapView(
                             model: model,
@@ -250,6 +252,8 @@ struct LibrarySidebar: View {
                     .tag(LibrarySelection.habits)
                 SidebarRow(title: "Lernplan", systemImage: "calendar", count: nil)
                     .tag(LibrarySelection.planner)
+                SidebarRow(title: "Vitrine", systemImage: "sparkles", count: nil)
+                    .tag(LibrarySelection.shelf)
                 SidebarRow(title: "Wissenskarte", systemImage: "point.3.connected.trianglepath.dotted", count: nil)
                     .tag(LibrarySelection.knowledge)
             }

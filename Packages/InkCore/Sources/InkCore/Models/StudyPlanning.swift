@@ -198,7 +198,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
         guard !nodes.isEmpty else { return [:] }
         let count = nodes.count
         let index = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { ($0.element.id, $0.offset) })
-        let ideal = 110.0
+        let ideal = 78.0 // dichtes Netz, wie ein Gedankengeflecht
         // Fester Anfang: geordnet nach ID, damit die Reihenfolge der Daten keine Rolle spielt.
         let order = nodes.indices.sorted { nodes[$0].id.uuidString < nodes[$1].id.uuidString }
         var positions = [InkPoint](repeating: .zero, count: count)

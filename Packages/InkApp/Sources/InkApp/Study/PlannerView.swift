@@ -1,5 +1,7 @@
 import InkCore
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// Einstellungen für Erinnerungen. Gelten pro Gerät: Das iPhone darf erinnern,
@@ -87,6 +89,7 @@ struct PlannerView: View {
     @State private var weekOffset = 0
     @State private var editing: EventEditRequest?
     @State private var showReminders = false
+    @State private var showImport = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var weekDays: [Date] {
@@ -117,6 +120,7 @@ struct PlannerView: View {
         .navigationTitle("Lernplan")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button("Plan importieren", systemImage: "square.and.arrow.down") { showImport = true }
                 Button("Erinnerungen", systemImage: "bell") { showReminders = true }
                 Button("Neu", systemImage: "plus") {
                     editing = EventEditRequest(event: nil, day: Date())
@@ -128,6 +132,9 @@ struct PlannerView: View {
         }
         .sheet(isPresented: $showReminders) {
             ReminderSettingsSheet(study: study)
+        }
+        .sheet(isPresented: $showImport) {
+            PlanImportSheet(study: study)
         }
     }
 
@@ -346,5 +353,163 @@ struct ReminderSettingsSheet: View {
         }
         Reminders.reschedule(events: study.events)
         dismiss()
+    }
+}
+
+/// Lernplan aus Text oder Datei übernehmen. Nichts wird gespeichert, bevor man die
+/// erkannten Einträge gesehen hat.
+struct PlanImportSheet: View {
+    let study: StudyModel
+
+    @State private var text = ""
+    @State private var result: PlanImporter.Result?
+    @State private var selected: Set<UUID> = []
+    @State private var showFiles = false
+    @State private var copied = false
+    @State private var fileFailed = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let result {
+                    preview(result)
+                } else {
+                    input
+                }
+            }
+            .navigationTitle("Plan importieren")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let result {
+                        Button("\(selected.count) übernehmen") {
+                            study.importPlan(result.items.filter { selected.contains($0.id) })
+                            dismiss()
+                        }
+                        .disabled(selected.isEmpty)
+                    } else {
+                        Button("Auswerten") { evaluate() }
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes) { outcome in
+                if case .success(let url) = outcome { load(url) }
+            }
+        }
+    }
+
+    private static var fileTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text]
+        if let markdown = UTType("net.daringfireball.markdown") { types.append(markdown) }
+        return types
+    }
+
+    private var input: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Füge deinen Plan ein oder wähle eine Datei, zum Beispiel lernplan.md. Du siehst danach, was erkannt wurde.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextEditor(text: $text)
+                .font(.system(.callout, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            HStack {
+                Button("Datei wählen", systemImage: "doc") { showFiles = true }
+                Button("Einfügen", systemImage: "doc.on.clipboard") {
+                    if let pasted = UIPasteboard.general.string { text = pasted }
+                }
+                Spacer()
+                Button(copied ? "Kopiert" : "Anleitung für Claude kopieren", systemImage: copied ? "checkmark" : "sparkles") {
+                    UIPasteboard.general.string = PlanImporter.template
+                    copied = true
+                }
+            }
+            .font(.subheadline)
+            .buttonStyle(.bordered)
+            if fileFailed {
+                Text("Die Datei konnte nicht gelesen werden.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+    }
+
+    private func preview(_ result: PlanImporter.Result) -> some View {
+        List {
+            if result.items.isEmpty {
+                Text("Hier wurde nichts erkannt. Kopiere die Anleitung für Claude und lass den Plan in diesem Format schreiben.")
+                    .foregroundStyle(.secondary)
+            }
+            Section("Erkannt") {
+                ForEach(result.items) { item in
+                    Toggle(isOn: binding(item.id)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                if item.isExam {
+                                    Image(systemName: "flag.fill").foregroundStyle(Esro.visor)
+                                }
+                                Text(item.title)
+                            }
+                            Text(describe(item)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(Esro.indigo)
+                }
+            }
+            if !result.ignored.isEmpty {
+                Section("Nicht erkannt") {
+                    ForEach(result.ignored, id: \.self) { line in
+                        Text(line).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button("Zurück zum Text") { self.result = nil }
+        }
+    }
+
+    private func binding(_ id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { selected.contains(id) },
+            set: { isOn in
+                if isOn {
+                    selected.insert(id)
+                } else {
+                    selected.remove(id)
+                }
+            })
+    }
+
+    private func describe(_ item: PlanImporter.Item) -> String {
+        if let start = item.start {
+            let time = start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+            return "Termin · \(time) · \(item.minutes) Min."
+        }
+        guard let day = item.day else { return "Aufgabe ohne Datum" }
+        let parts = day.split(separator: "-")
+        return parts.count == 3 ? "Aufgabe · \(parts[2]).\(parts[1])." : "Aufgabe"
+    }
+
+    private func evaluate() {
+        let parsed = PlanImporter.parse(text)
+        selected = Set(parsed.items.map(\.id))
+        result = parsed
+    }
+
+    private func load(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let content = try? String(contentsOf: url, encoding: .utf8) {
+            text = content
+            fileFailed = false
+        } else {
+            fileFailed = true
+        }
     }
 }

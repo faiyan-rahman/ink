@@ -16,7 +16,8 @@ final class StudyModel {
     private(set) var checks: [UUID: Set<String>] = [:]
     private(set) var events: [CalendarEvent] = []
     private(set) var links: [KnowledgeLink] = []
-    private(set) var reviewsToday = 0
+    private(set) var collectibles: [Collectible] = []
+    private(set) var studyDays: [StudyDayRecord] = []
     private(set) var lastError: String?
 
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
@@ -29,6 +30,8 @@ final class StudyModel {
     private let checkStore: FileSyncStore<HabitCheck>
     private let eventStore: FileSyncStore<CalendarEvent>
     private let linkStore: FileSyncStore<KnowledgeLink>
+    private let collectibleStore: FileSyncStore<Collectible>
+    private let dayStore: FileSyncStore<StudyDayRecord>
     private let deckEngine: SyncEngine<Deck>
     private let cardEngine: SyncEngine<Card>
     private let taskEngine: SyncEngine<StudyTask>
@@ -36,6 +39,8 @@ final class StudyModel {
     private let checkEngine: SyncEngine<HabitCheck>
     private let eventEngine: SyncEngine<CalendarEvent>
     private let linkEngine: SyncEngine<KnowledgeLink>
+    private let collectibleEngine: SyncEngine<Collectible>
+    private let dayEngine: SyncEngine<StudyDayRecord>
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
 
     init(backend: Backend, userID: UUID, directory: URL) {
@@ -47,6 +52,10 @@ final class StudyModel {
         checkStore = FileSyncStore(fileURL: directory.appending(path: "habit_checks.json"))
         eventStore = FileSyncStore(fileURL: directory.appending(path: "calendar_events.json"))
         linkStore = FileSyncStore(fileURL: directory.appending(path: "knowledge_links.json"))
+        collectibleStore = FileSyncStore(fileURL: directory.appending(path: "collectibles.json"))
+        dayStore = FileSyncStore(fileURL: directory.appending(path: "study_days.json"))
+        collectibleEngine = SyncEngine(store: collectibleStore, remote: SupabaseRemoteTable<Collectible>(backend: backend))
+        dayEngine = SyncEngine(store: dayStore, remote: SupabaseRemoteTable<StudyDayRecord>(backend: backend))
         eventEngine = SyncEngine(store: eventStore, remote: SupabaseRemoteTable<CalendarEvent>(backend: backend))
         linkEngine = SyncEngine(store: linkStore, remote: SupabaseRemoteTable<KnowledgeLink>(backend: backend))
         deckEngine = SyncEngine(store: deckStore, remote: SupabaseRemoteTable<Deck>(backend: backend))
@@ -54,11 +63,22 @@ final class StudyModel {
         taskEngine = SyncEngine(store: taskStore, remote: SupabaseRemoteTable<StudyTask>(backend: backend))
         habitEngine = SyncEngine(store: habitStore, remote: SupabaseRemoteTable<Habit>(backend: backend))
         checkEngine = SyncEngine(store: checkStore, remote: SupabaseRemoteTable<HabitCheck>(backend: backend))
-        reviewsToday = Self.storedReviews(today: StudyDay.string(from: Date()))
     }
 
     func start() {
         guard observers.isEmpty else { return }
+        observers.append(Task { [weak self, collectibleStore] in
+            for await entries in collectibleStore.observe() {
+                self?.collectibles = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.createdAt < $1.createdAt }
+                self?.unlockEarnedCollectibles()
+            }
+        })
+        observers.append(Task { [weak self, dayStore] in
+            for await entries in dayStore.observe() {
+                self?.studyDays = entries.map(\.record).filter { !$0.isDeleted }
+                self?.unlockEarnedCollectibles()
+            }
+        })
         observers.append(Task { [weak self, eventStore] in
             for await entries in eventStore.observe() {
                 let live = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.startsAt < $1.startsAt }
@@ -114,6 +134,8 @@ final class StudyModel {
                 try await checkEngine.sync(),
                 try await eventEngine.sync(),
                 try await linkEngine.sync(),
+                try await collectibleEngine.sync(),
+                try await dayEngine.sync(),
             ]
             lastError = reports.flatMap { Array($0.failures.values) }.first
             return reports.reduce(0) { $0 + $1.pushed }
@@ -208,21 +230,76 @@ final class StudyModel {
         return next
     }
 
-    /// Gelernte Karten heute: nur die Anzeige dieses Geräts.
-    private static let reviewsKey = "esro.study.reviews"
-
-    private static func storedReviews(today: String) -> Int {
-        guard let stored = UserDefaults.standard.dictionary(forKey: reviewsKey),
-              stored["day"] as? String == today
-        else { return 0 }
-        return stored["count"] as? Int ?? 0
+    /// Heute gelernte Karten, auf allen Geräten zusammen.
+    var reviewsToday: Int {
+        let today = StudyDay.string(from: Date())
+        return studyDays.first { $0.day == today }?.reviews ?? 0
     }
 
     private func countReview() {
         let today = StudyDay.string(from: Date())
-        reviewsToday = Self.storedReviews(today: today) + 1
-        let stored: [String: Any] = ["day": today, "count": reviewsToday]
-        UserDefaults.standard.set(stored, forKey: Self.reviewsKey)
+        // Sofort sichtbar, auch bevor der Speicher sich meldet.
+        var record = studyDays.first { $0.day == today } ?? StudyDayRecord(ownerID: userID, day: today)
+        record.reviews += 1
+        record.touch()
+        studyDays.removeAll { $0.day == today }
+        studyDays.append(record)
+        save(record, in: dayStore)
+        unlockEarnedCollectibles()
+    }
+
+    // MARK: Belohnungen
+
+    /// Tage mit gelernten Karten oder mit allen Gewohnheiten geschafft.
+    var learningDays: Set<String> {
+        var days = Set(studyDays.filter { $0.reviews > 0 }.map(\.day))
+        let tracked = trackedHabits
+        for day in Set(checks.values.flatMap { $0 }) where HabitYear.fraction(day: day, habits: tracked, checks: checks) == 1 {
+            days.insert(day)
+        }
+        return days
+    }
+
+    var rewardStats: RewardStats {
+        let tracked = trackedHabits
+        let checkedDays = Set(checks.values.flatMap { $0 })
+        return RewardStats(
+            bestStreak: checks.values.map { StudyDay.longestStreak(checked: $0) }.max() ?? 0,
+            perfectDays: checkedDays.filter { HabitYear.fraction(day: $0, habits: tracked, checks: checks) == 1 }.count,
+            reviews: studyDays.reduce(0) { $0 + $1.reviews },
+            studyWeeks: StudyWeeks.completed(days: learningDays))
+    }
+
+    /// Neue Sammelstücke freischalten, sobald genug Lernwochen verdient sind.
+    func unlockEarnedCollectibles() {
+        let ids = CollectibleUnlocks.next(items: collectibles, earnedWeeks: rewardStats.studyWeeks)
+        guard !ids.isEmpty else { return }
+        let now = Date()
+        for id in ids {
+            guard let index = collectibles.firstIndex(where: { $0.id == id }) else { continue }
+            collectibles[index].unlockedAt = now
+            collectibles[index].touch()
+            save(collectibles[index], in: collectibleStore)
+        }
+    }
+
+    func addCollectible(kind: Collectible.Kind, title: String, imageID: UUID) {
+        let cleaned = Self.cleaned(title)
+        let item = Collectible(
+            ownerID: userID,
+            kind: kind,
+            title: String((cleaned.isEmpty ? "Ohne Titel" : cleaned).prefix(200)),
+            imageID: imageID)
+        collectibles.append(item)
+        save(item, in: collectibleStore)
+        unlockEarnedCollectibles()
+    }
+
+    func delete(_ item: Collectible) {
+        var deleted = item
+        deleted.softDelete()
+        collectibles.removeAll { $0.id == item.id }
+        save(deleted, in: collectibleStore)
     }
 
     // MARK: Lernplan
@@ -256,6 +333,17 @@ final class StudyModel {
         var deleted = event
         deleted.softDelete()
         save(deleted, in: eventStore)
+    }
+
+    /// Ausgewählte Einträge aus einem importierten Plan übernehmen.
+    func importPlan(_ items: [PlanImporter.Item]) {
+        for item in items {
+            if let start = item.start {
+                saveEvent(existing: nil, title: item.title, start: start, minutes: item.minutes, isExam: item.isExam)
+            } else {
+                addTask(title: item.title, dueDay: item.day)
+            }
+        }
     }
 
     // MARK: Wissenskarte

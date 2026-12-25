@@ -34,6 +34,7 @@ struct StudyHomeView: View {
                     planTile
                     habitsTile
                     decksTile
+                    shelfTile
                     mapTile
                 } else {
                     Grid(horizontalSpacing: 16, verticalSpacing: 16) {
@@ -50,8 +51,8 @@ struct StudyHomeView: View {
                                 .gridCellColumns(2)
                         }
                         GridRow {
+                            shelfTile
                             mapTile
-                                .gridCellColumns(2)
                         }
                     }
                 }
@@ -232,6 +233,33 @@ struct StudyHomeView: View {
         }
         .padding(12)
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: Vitrine
+
+    private var shelfTile: some View {
+        let stats = study.rewardStats
+        let earned = Artifact.all.filter { $0.isEarned(by: stats) }.count
+        return Button {
+            onSelect(.shelf)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "sparkles")
+                    .font(.title)
+                    .foregroundStyle(Esro.indigo)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Vitrine").font(.headline)
+                    Text("\(earned) von \(Artifact.all.count) Artefakten verdient")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .studyTile()
     }
 
     // MARK: Wissenskarte

@@ -2,6 +2,7 @@ import Foundation
 import InkCore
 import InkSync
 import Observation
+import UIKit
 
 /// Daten der Bibliothek: Planeten (Ordner), Monde (Unterordner), Notizbücher.
 /// Alles liegt zuerst lokal auf dem Gerät (FileSyncStore) und wird im
@@ -252,6 +253,13 @@ final class LibraryModel {
         for id in ids {
             _ = try? await images.fetch(id)
         }
+    }
+
+    /// Bild für die Anzeige; fehlt es auf dem Gerät, kommt es aus der Cloud.
+    func loadedImage(_ id: UUID) async -> UIImage? {
+        if let image = PageImages.shared.image(id) { return image }
+        _ = try? await images.fetch(id)
+        return PageImages.shared.image(id)
     }
 
     /// Ausgeschnittenes Bild als eigenen Sticker merken.
