@@ -48,50 +48,78 @@ extension InkColor {
     }
 }
 
-/// Papier-Muster einer Seite (A4, in Punkten).
+/// Papier einer Seite – im Stil klassischer Collegeblöcke:
+/// Kopfzeile oben, roter Heftrand links, 8-mm-Lineatur bzw. 5-mm-Raster,
+/// Ränder in Millimetern (damit der Ausdruck wie ein echtes Blatt aussieht).
 enum PaperRenderer {
-    static let spacing: CGFloat = 24
+    static func draw(_ spec: PaperSpec, in ctx: CGContext, size: CGSize, dirty: CGRect) {
+        let mm = PenSettings.pointsPerMillimeter
+        let margins = spec.margins
+        let dark = spec.color.isDark
+        let paper = InkColor(rgba: spec.color.rgba)
 
-    static func draw(_ template: PaperTemplate, in ctx: CGContext, size: CGSize, dirty: CGRect) {
-        ctx.setFillColor(UIColor(Esro.paper).cgColor)
+        ctx.setFillColor(InkRenderer.cgColor(paper))
         ctx.fill(dirty)
-        switch template {
+
+        let line = dark
+            ? UIColor(white: 1, alpha: 0.14).cgColor
+            : UIColor(red: 0.47, green: 0.66, blue: 0.86, alpha: 0.55).cgColor
+        let margin = UIColor(red: 0.89, green: 0.45, blue: 0.52, alpha: dark ? 0.5 : 0.75).cgColor
+        let dot = dark ? UIColor(white: 1, alpha: 0.28).cgColor : UIColor(white: 0.15, alpha: 0.28).cgColor
+        let spacing = spec.pattern.spacingMillimeters * mm
+        let top = margins.top
+        let bottom = size.height - margins.bottom
+
+        func horizontal(_ y: CGFloat, width: CGFloat, color: CGColor, from x0: CGFloat = 0, to x1: CGFloat? = nil) {
+            guard y >= dirty.minY - 2, y <= dirty.maxY + 2 else { return }
+            ctx.setFillColor(color)
+            ctx.fill(CGRect(x: x0, y: y - width / 2, width: (x1 ?? size.width) - x0, height: width))
+        }
+        func vertical(_ x: CGFloat, width: CGFloat, color: CGColor, from y0: CGFloat, to y1: CGFloat) {
+            guard x >= dirty.minX - 2, x <= dirty.maxX + 2 else { return }
+            ctx.setFillColor(color)
+            ctx.fill(CGRect(x: x - width / 2, y: y0, width: width, height: y1 - y0))
+        }
+
+        switch spec.pattern {
         case .blank:
             return
+
         case .lined:
-            ctx.setFillColor(UIColor(Esro.indigo).withAlphaComponent(0.22).cgColor)
-            var y = spacing * 3
-            while y < size.height - spacing {
-                if y >= dirty.minY - 1, y <= dirty.maxY + 1 {
-                    ctx.fill(CGRect(x: 0, y: y, width: size.width, height: 0.6))
-                }
+            horizontal(top, width: 0.9, color: line) // Kopfzeile
+            var y = top + spacing
+            while y <= bottom {
+                horizontal(y, width: 0.55, color: line)
                 y += spacing
             }
+            vertical(margins.left, width: 0.8, color: margin, from: 0, to: size.height)
+
         case .grid:
-            ctx.setFillColor(UIColor.black.withAlphaComponent(0.1).cgColor)
-            var x = spacing
+            var y = top
+            while y <= bottom {
+                horizontal(y, width: 0.4, color: line)
+                y += spacing
+            }
+            // Am Heftrand ausgerichtet, nach links und rechts fortgesetzt
+            var x = margins.left
+            while x > 0 { x -= spacing }
+            x += spacing
             while x < size.width {
-                if x >= dirty.minX - 1, x <= dirty.maxX + 1 {
-                    ctx.fill(CGRect(x: x, y: dirty.minY, width: 0.5, height: dirty.height))
-                }
+                vertical(x, width: 0.4, color: line, from: top, to: y - spacing)
                 x += spacing
             }
-            var y = spacing
-            while y < size.height {
-                if y >= dirty.minY - 1, y <= dirty.maxY + 1 {
-                    ctx.fill(CGRect(x: dirty.minX, y: y, width: dirty.width, height: 0.5))
-                }
-                y += spacing
-            }
-        case .stars:
-            ctx.setFillColor(UIColor.black.withAlphaComponent(0.25).cgColor)
-            var y = spacing / 2
-            while y < size.height {
+            vertical(margins.left, width: 0.8, color: margin, from: 0, to: size.height)
+
+        case .dotted:
+            let inset = 8 * mm
+            ctx.setFillColor(dot)
+            var y = top
+            while y <= bottom {
                 if y >= dirty.minY - 2, y <= dirty.maxY + 2 {
-                    var x = spacing / 2
-                    while x < size.width {
+                    var x = inset
+                    while x <= size.width - inset {
                         if x >= dirty.minX - 2, x <= dirty.maxX + 2 {
-                            ctx.fillEllipse(in: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
+                            ctx.fillEllipse(in: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6))
                         }
                         x += spacing
                     }

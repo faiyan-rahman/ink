@@ -27,6 +27,8 @@ final class LibraryModel {
     private(set) var notebooks: [Notebook] = []
     private(set) var deletedFolders: [Folder] = []
     private(set) var deletedNotebooks: [Notebook] = []
+    /// Seiten aller Notizbücher (ohne gelöschte), nach Reihenfolge sortiert.
+    private(set) var pages: [Page] = []
     private(set) var syncState: SyncState = .idle(nil)
     private(set) var lastSyncError: String?
 
@@ -36,6 +38,10 @@ final class LibraryModel {
     private let notebookStore: FileSyncStore<Notebook>
     private let folderEngine: SyncEngine<Folder>
     private let notebookEngine: SyncEngine<Notebook>
+    private let pageStore: FileSyncStore<Page>
+    private let pageEngine: SyncEngine<Page>
+    @ObservationIgnored private var pagesLoaded = false
+    @ObservationIgnored private var waitingForPages: Set<UUID> = []
     private var scheduler: SyncScheduler?
     private var observers: [Task<Void, Never>] = []
 
@@ -49,6 +55,8 @@ final class LibraryModel {
         notebookStore = FileSyncStore<Notebook>(fileURL: directory.appending(path: "notebooks.json"))
         folderEngine = SyncEngine(store: folderStore, remote: SupabaseRemoteTable<Folder>(backend: backend))
         notebookEngine = SyncEngine(store: notebookStore, remote: SupabaseRemoteTable<Notebook>(backend: backend))
+        pageStore = FileSyncStore<Page>(fileURL: directory.appending(path: "pages.json"))
+        pageEngine = SyncEngine(store: pageStore, remote: SupabaseRemoteTable<Page>(backend: backend))
         scheduler = SyncScheduler { [weak self] in
             await self?.runSync()
         }
@@ -65,6 +73,11 @@ final class LibraryModel {
         observers.append(Task { [weak self, notebookStore] in
             for await entries in notebookStore.observe() {
                 self?.apply(notebooks: entries.map(\.record))
+            }
+        })
+        observers.append(Task { [weak self, pageStore] in
+            for await entries in pageStore.observe() {
+                self?.apply(pages: entries.map(\.record))
             }
         })
         await scheduler?.syncNow()
@@ -131,16 +144,79 @@ final class LibraryModel {
         save(folder, in: folderStore)
     }
 
-    func createNotebook(title: String, cover: CoverStyle, paper: PaperTemplate, folderID: UUID?) {
+    func createNotebook(title: String, cover: CoverStyle, paper: PaperSpec, folderID: UUID?) {
         let notebook = Notebook(
             ownerID: userID,
             folderID: folderID,
             title: Self.cleaned(title, fallback: "Neues Notizbuch"),
             coverStyle: cover.rawValue,
-            paperTemplate: paper.rawValue,
+            paperTemplate: paper.encoded,
             sortIndex: SortIndex.between(notebooks.map(\.sortIndex).max(), nil)
         )
         save(notebook, in: notebookStore)
+        createStarterPages(for: notebook.id, paper: paper)
+    }
+
+    // MARK: Seiten
+
+    /// Seiten eines Notizbuchs; die erste ist das Deckblatt.
+    func pages(in notebookID: UUID) -> [Page] {
+        pages.filter { $0.notebookID == notebookID }
+    }
+
+    func paper(for notebookID: UUID) -> PaperSpec {
+        notebook(notebookID).map { PaperSpec(encoded: $0.paperTemplate) } ?? .default
+    }
+
+    /// Ältere Notizbücher haben noch keine Seiten – Deckblatt und erste Seite anlegen.
+    func ensurePages(for notebookID: UUID) {
+        guard pagesLoaded else {
+            waitingForPages.insert(notebookID) // erst wenn die Seiten geladen sind
+            return
+        }
+        guard pages(in: notebookID).isEmpty else { return }
+        createStarterPages(for: notebookID, paper: paper(for: notebookID))
+    }
+
+    /// Neue Seite hinter `pageID` (oder am Ende). Gibt die ID der neuen Seite zurück.
+    @discardableResult
+    func addPage(to notebookID: UUID, after pageID: UUID?) -> UUID {
+        let list = pages(in: notebookID)
+        let spec = paper(for: notebookID)
+        let sortIndex: Double
+        if let pageID, let index = list.firstIndex(where: { $0.id == pageID }) {
+            sortIndex = SortIndex.between(list[index].sortIndex, index + 1 < list.count ? list[index + 1].sortIndex : nil)
+        } else {
+            sortIndex = SortIndex.between(list.last?.sortIndex, nil)
+        }
+        let page = makePage(notebookID: notebookID, template: spec.encoded, spec: spec, sortIndex: sortIndex)
+        pages.append(page) // sofort sichtbar, der Speicher meldet sich gleich danach
+        pages.sort { $0.sortIndex < $1.sortIndex }
+        save(page, in: pageStore)
+        return page.id
+    }
+
+    func deletePage(_ page: Page) {
+        guard page.template != PaperSpec.coverTemplate else { return } // Deckblatt bleibt
+        var deleted = page
+        deleted.softDelete()
+        pages.removeAll { $0.id == page.id }
+        save(deleted, in: pageStore)
+    }
+
+    private func createStarterPages(for notebookID: UUID, paper: PaperSpec) {
+        let cover = makePage(notebookID: notebookID, template: PaperSpec.coverTemplate, spec: paper, sortIndex: 0)
+        let first = makePage(notebookID: notebookID, template: paper.encoded, spec: paper, sortIndex: SortIndex.step)
+        pages.append(contentsOf: [cover, first])
+        pages.sort { $0.sortIndex < $1.sortIndex }
+        save(cover, in: pageStore)
+        save(first, in: pageStore)
+    }
+
+    private func makePage(notebookID: UUID, template: String, spec: PaperSpec, sortIndex: Double) -> Page {
+        let size = spec.pageSize
+        return Page(ownerID: userID, notebookID: notebookID, sortIndex: sortIndex,
+                    template: template, width: size.width, height: size.height)
     }
 
     /// In den Papierkorb – samt Monden und allen Notizbüchern darauf.
@@ -205,10 +281,12 @@ final class LibraryModel {
     private func runSync() async {
         syncState = .syncing
         do {
-            // Ordner zuerst: Notizbücher verweisen auf sie.
+            // Reihenfolge wichtig: Ordner ← Notizbücher ← Seiten.
             let folderReport = try await folderEngine.sync()
             let notebookReport = try await notebookEngine.sync()
+            let pageReport = try await pageEngine.sync() // Seiten verweisen auf Notizbücher
             let failures = Array(folderReport.failures.values) + Array(notebookReport.failures.values)
+                + Array(pageReport.failures.values)
             lastSyncError = failures.first
             syncState = failures.isEmpty ? .idle(Date()) : .offline
         } catch {
@@ -227,6 +305,16 @@ final class LibraryModel {
         let sorted = all.sorted { $0.clientUpdatedAt > $1.clientUpdatedAt }
         notebooks = sorted.filter { !$0.isDeleted }
         deletedNotebooks = sorted.filter(\.isDeleted)
+    }
+
+    private func apply(pages all: [Page]) {
+        pages = all.filter { !$0.isDeleted }.sorted { $0.sortIndex < $1.sortIndex }
+        if !pagesLoaded {
+            pagesLoaded = true
+            let waiting = waitingForPages
+            waitingForPages = []
+            for notebookID in waiting { ensurePages(for: notebookID) }
+        }
     }
 
     private static func cleaned(_ text: String, fallback: String) -> String {

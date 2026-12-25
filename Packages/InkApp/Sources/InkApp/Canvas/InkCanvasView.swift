@@ -7,6 +7,8 @@ enum CanvasTool: Equatable {
     case eraser(partial: Bool)
     /// Farbe von einer Linie auf der Seite aufnehmen.
     case pipette
+    /// Striche einkreisen, dann verschieben, skalieren, drehen.
+    case lasso
 }
 
 /// Die Zeichenfläche einer Seite (Größe = Seite in Punkten).
@@ -18,20 +20,34 @@ enum CanvasTool: Equatable {
 /// - Zeichnen nur mit dem Apple Pencil (außer Finger-Zeichnen ist an).
 final class InkCanvasView: UIView {
     var tool: CanvasTool = .pen(.ballpoint) {
-        didSet { if tool != oldValue { cancelGesture() } }
+        didSet {
+            guard tool != oldValue else { return }
+            cancelGesture()
+            if tool != .lasso { clearSelection() }
+        }
     }
+    /// Stift kurz halten → gerade Linie, Kreis, Rechteck, Dreieck.
+    var recognizesShapes = true
     var penColor: InkColor = .ink
     var penSettings = PenSettings.defaults(for: .ballpoint)
     /// Radius des Radierers in Punkten.
     var eraserRadius: Double = 10
     var allowsFingerDrawing = false
-    var template: PaperTemplate = .blank {
-        didSet { if template != oldValue { setNeedsDisplay() } }
+    /// Papier der Seite. `nil` = Deckblatt: durchsichtig, das Cover liegt darunter.
+    var paper: PaperSpec? = .default {
+        didSet {
+            guard paper != oldValue else { return }
+            isOpaque = paper != nil
+            backgroundColor = paper == nil ? .clear : UIColor(InkColor(rgba: (paper ?? .default).color.rgba).swiftUIColor)
+            setNeedsDisplay()
+        }
     }
     /// Wird nach jeder abgeschlossenen Änderung aufgerufen.
     var onChange: (@MainActor (InkDocument) -> Void)?
     /// Pipette: aufgenommene Farbe (`nil` = dort war keine Linie).
     var onPickColor: (@MainActor (InkColor?) -> Void)?
+    /// Lasso: ob gerade etwas ausgewählt ist.
+    var onSelectionChange: (@MainActor (Bool) -> Void)?
 
     private(set) var document = InkDocument()
     private var pathCache: [UUID: CGPath] = [:]
@@ -43,6 +59,28 @@ final class InkCanvasView: UIView {
     private var samples: [StrokeSample] = []
     private var lastEraserPoint: InkPoint?
     private var erasedInThisGesture = false
+    private var zoomHint: CGFloat = 1
+
+    // Formerkennung
+    private var holdTimer: Timer?
+    private var holdAnchor: InkPoint?
+    private var snappedToShape = false
+
+    // Lasso
+    private enum LassoDrag {
+        case drawing
+        case moving(start: InkPoint)
+        case scaling(anchor: InkPoint, startDistance: Double)
+        case rotating(center: InkPoint, startAngle: Double)
+    }
+    private let lassoLayer = CAShapeLayer()
+    private let selectionLayer = CAShapeLayer()
+    private let handleLayer = CAShapeLayer()
+    private var lassoPoints: [InkPoint] = []
+    private var lassoDrag: LassoDrag?
+    private var liveTransform = InkTransform.identity
+    private(set) var selection: Set<UUID> = []
+    private var selectionBounds: InkRect?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -54,6 +92,16 @@ final class InkCanvasView: UIView {
         eraserRing.strokeColor = UIColor.black.withAlphaComponent(0.35).cgColor
         eraserRing.lineWidth = 1
         layer.addSublayer(eraserRing)
+
+        for dashed in [lassoLayer, selectionLayer] {
+            dashed.fillColor = UIColor(Esro.indigo).withAlphaComponent(0.05).cgColor
+            dashed.strokeColor = UIColor(Esro.indigo).cgColor
+            dashed.lineDashPattern = [6, 4]
+            layer.addSublayer(dashed)
+        }
+        handleLayer.fillColor = UIColor.white.cgColor
+        handleLayer.strokeColor = UIColor(Esro.indigo).cgColor
+        layer.addSublayer(handleLayer)
     }
 
     @available(*, unavailable)
@@ -65,6 +113,7 @@ final class InkCanvasView: UIView {
 
     func load(_ strokes: [Stroke]) {
         cancelGesture()
+        clearSelection()
         document = InkDocument(strokes: strokes)
         pathCache = [:]
         setNeedsDisplay()
@@ -80,24 +129,131 @@ final class InkCanvasView: UIView {
         historyChanged()
     }
 
+    /// Striche, die gerade auf der Seite sind (für Vorschaubilder).
+    var strokes: [Stroke] { document.strokes }
+
     /// Schärfe an den Zoom anpassen (höchstens 3-fach, sonst wird der Speicher knapp).
     func updateResolution(zoom: CGFloat) {
         let scale = traitCollection.displayScale * min(max(zoom, 1), 3)
         guard abs(contentScaleFactor - scale) > 0.01 else { return }
+        zoomHint = max(zoom, 0.3)
         contentScaleFactor = scale
-        liveLayer.contentsScale = scale
-        eraserRing.contentsScale = scale
+        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer] {
+            sub.contentsScale = scale
+        }
+        updateSelectionLayer()
         setNeedsDisplay()
     }
+
+    // MARK: Auswahl (Lasso)
+
+    func deleteSelection() {
+        guard !selection.isEmpty else { return }
+        document.remove(ids: selection)
+        clearSelection()
+        setNeedsDisplay()
+        onChange?(document)
+    }
+
+    func duplicateSelection() {
+        guard !selection.isEmpty else { return }
+        let copies = document.strokes.filter { selection.contains($0.id) }.map { stroke -> Stroke in
+            var copy = stroke.transformed(.translation(18, 18))
+            copy.id = UUID()
+            return copy
+        }
+        document.checkpoint()
+        document.mutate { $0 += copies }
+        setSelection(Set(copies.map(\.id)))
+        setNeedsDisplay()
+        onChange?(document)
+    }
+
+    func recolorSelection(_ color: InkColor) {
+        guard !selection.isEmpty else { return }
+        let ids = selection
+        document.checkpoint()
+        document.mutate { strokes in
+            for i in strokes.indices where ids.contains(strokes[i].id) {
+                strokes[i].color = color
+            }
+        }
+        setNeedsDisplay()
+        onChange?(document)
+    }
+
+    func clearSelection() {
+        guard !selection.isEmpty || selectionBounds != nil else { return }
+        setSelection([])
+    }
+
+    private func setSelection(_ ids: Set<UUID>) {
+        selection = ids
+        liveTransform = .identity
+        let selected = document.strokes.filter { ids.contains($0.id) }
+        selectionBounds = selected.dropFirst().reduce(selected.first?.bounds) { $0?.union($1.bounds) }
+        updateSelectionLayer()
+        onSelectionChange?(!ids.isEmpty)
+    }
+
+    /// Gestrichelter Rahmen um die Auswahl, Griff unten rechts (Größe)
+    /// und Kreis darüber (Drehen). Folgt der Bewegung beim Ziehen.
+    private func updateSelectionLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let box = selectionBounds else {
+            selectionLayer.path = nil
+            handleLayer.path = nil
+            return
+        }
+        let corners = [InkPoint(box.minX, box.minY), InkPoint(box.maxX, box.minY),
+                       InkPoint(box.maxX, box.maxY), InkPoint(box.minX, box.maxY)].map(liveTransform.apply)
+        let frame = CGMutablePath()
+        frame.addLines(between: corners.map { CGPoint(x: $0.x, y: $0.y) })
+        frame.closeSubpath()
+        selectionLayer.path = frame
+        selectionLayer.lineWidth = 1.4 / zoomHint
+        selectionLayer.lineDashPattern = [NSNumber(value: 6 / zoomHint), NSNumber(value: 4 / zoomHint)]
+
+        let r = 7 / zoomHint
+        let handles = CGMutablePath()
+        let scale = liveTransform.apply(scaleHandle(box))
+        handles.addEllipse(in: CGRect(x: scale.x - r, y: scale.y - r, width: 2 * r, height: 2 * r))
+        let rotate = liveTransform.apply(rotateHandle(box))
+        let topCenter = liveTransform.apply(InkPoint(box.center.x, box.minY))
+        handles.move(to: CGPoint(x: topCenter.x, y: topCenter.y))
+        handles.addLine(to: CGPoint(x: rotate.x, y: rotate.y))
+        handles.addEllipse(in: CGRect(x: rotate.x - r, y: rotate.y - r, width: 2 * r, height: 2 * r))
+        handleLayer.path = handles
+        handleLayer.lineWidth = 1.6 / zoomHint
+    }
+
+    private func scaleHandle(_ box: InkRect) -> InkPoint { InkPoint(box.maxX, box.maxY) }
+    private func rotateHandle(_ box: InkRect) -> InkPoint { InkPoint(box.center.x, box.minY - 28 / zoomHint) }
 
     // MARK: Zeichnen
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        PaperRenderer.draw(template, in: ctx, size: bounds.size, dirty: rect)
+        if let paper {
+            PaperRenderer.draw(paper, in: ctx, size: bounds.size, dirty: rect)
+        } else {
+            ctx.clear(rect)
+        }
         let dirty = InkRect(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY)
-        for stroke in document.strokes where stroke.bounds.intersects(dirty) {
-            InkRenderer.fill(cachedPath(for: stroke), stroke: stroke, in: ctx)
+        let moving = liveTransform != .identity
+        let t = liveTransform
+        for stroke in document.strokes {
+            if moving, selection.contains(stroke.id) {
+                // Ausgewählte Striche während des Ziehens verschoben zeichnen
+                ctx.saveGState()
+                ctx.concatenate(CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx, ty: t.ty))
+                InkRenderer.fill(cachedPath(for: stroke), stroke: stroke, in: ctx)
+                ctx.restoreGState()
+            } else if stroke.bounds.intersects(dirty) {
+                InkRenderer.fill(cachedPath(for: stroke), stroke: stroke, in: ctx)
+            }
         }
     }
 
@@ -118,8 +274,13 @@ final class InkCanvasView: UIView {
         startTime = touch.timestamp
         switch tool {
         case .pen:
+            snappedToShape = false
             samples = [sample(from: touch)]
+            holdAnchor = samples.first?.location
+            restartHoldTimer()
             updateLiveStroke(predicted: [])
+        case .lasso:
+            beginLasso(at: location(of: touch))
         case .eraser:
             erasedInThisGesture = false
             let point = location(of: touch)
@@ -136,8 +297,15 @@ final class InkCanvasView: UIView {
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
         switch tool {
         case .pen:
+            guard !snappedToShape else { return } // Form steht – weitere Bewegung ignorieren
             samples += coalesced.map { sample(from: $0) }
+            if let last = samples.last?.location, let anchor = holdAnchor, last.distance(to: anchor) > 3 / zoomHint {
+                holdAnchor = last
+                restartHoldTimer()
+            }
             updateLiveStroke(predicted: event?.predictedTouches(for: touch) ?? [])
+        case .lasso:
+            moveLasso(to: coalesced.map { location(of: $0) })
         case .eraser:
             let points = coalesced.map { location(of: $0) }
             guard let last = points.last else { return }
@@ -153,15 +321,18 @@ final class InkCanvasView: UIView {
         guard let touch = activeTouch, touches.contains(touch) else { return }
         switch tool {
         case .pen:
-            if let final = event?.coalescedTouches(for: touch) {
+            if !snappedToShape, let final = event?.coalescedTouches(for: touch) {
                 samples += final.map { sample(from: $0) }
             }
             commitStroke()
+        case .lasso:
+            endLasso()
         case .eraser:
             finishErasing()
         case .pipette:
             pickColor(at: location(of: touch))
         }
+        holdTimer?.invalidate()
         activeTouch = nil
     }
 
@@ -202,7 +373,7 @@ final class InkCanvasView: UIView {
     }
 
     private func updateLiveStroke(predicted: [UITouch]) {
-        let all = penSettings.prepared(samples + predicted.map { sample(from: $0) })
+        let all = snappedToShape ? samples : penSettings.prepared(samples + predicted.map { sample(from: $0) })
         let stroke = Stroke(pen: currentPen, color: penColor, width: currentWidth, samples: all)
         let style = currentPen.style
         CATransaction.begin()
@@ -219,7 +390,8 @@ final class InkCanvasView: UIView {
             liveLayer.path = nil
             return
         }
-        let stroke = Stroke(pen: currentPen, color: penColor, width: currentWidth, samples: penSettings.prepared(samples))
+        let finalSamples = snappedToShape ? samples : penSettings.prepared(samples)
+        let stroke = Stroke(pen: currentPen, color: penColor, width: currentWidth, samples: finalSamples)
         document.add(stroke)
         pathCache[stroke.id] = InkRenderer.path(for: stroke)
         setNeedsDisplay(cgRect(stroke.bounds))
@@ -285,6 +457,104 @@ final class InkCanvasView: UIView {
         }
     }
 
+    // MARK: Formerkennung
+
+    private func restartHoldTimer() {
+        holdTimer?.invalidate()
+        guard recognizesShapes else { return }
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.snapToShape() }
+        }
+    }
+
+    /// Stift steht still → Strich durch die erkannte Form ersetzen.
+    private func snapToShape() {
+        guard activeTouch != nil, case .pen = tool, !snappedToShape, samples.count >= 5,
+              let shape = ShapeRecognizer.recognize(samples.map(\.location))
+        else { return }
+        let points = shape.points(spacing: 2)
+        let pressure = samples.map(\.pressure).reduce(0, +) / Double(samples.count)
+        let duration = samples.last?.time ?? 0.5
+        let count = Double(max(1, points.count - 1))
+        samples = points.enumerated().map { index, point in
+            StrokeSample(location: point, pressure: pressure, time: duration * Double(index) / count)
+        }
+        snappedToShape = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        updateLiveStroke(predicted: [])
+    }
+
+    // MARK: Lasso-Gesten
+
+    private func beginLasso(at point: InkPoint) {
+        if let box = selectionBounds {
+            let grab = 24 / zoomHint
+            if point.distance(to: rotateHandle(box)) <= grab {
+                let c = box.center
+                lassoDrag = .rotating(center: c, startAngle: atan2(point.y - c.y, point.x - c.x))
+                return
+            }
+            if point.distance(to: scaleHandle(box)) <= grab {
+                let anchor = InkPoint(box.minX, box.minY)
+                lassoDrag = .scaling(anchor: anchor, startDistance: max(1, point.distance(to: anchor)))
+                return
+            }
+            if box.insetBy(-10 / zoomHint).contains(point) {
+                lassoDrag = .moving(start: point)
+                return
+            }
+            clearSelection()
+        }
+        lassoDrag = .drawing
+        lassoPoints = [point]
+    }
+
+    private func moveLasso(to points: [InkPoint]) {
+        guard let drag = lassoDrag, let point = points.last else { return }
+        switch drag {
+        case .drawing:
+            lassoPoints += points
+            let path = CGMutablePath()
+            path.addLines(between: lassoPoints.map { CGPoint(x: $0.x, y: $0.y) })
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            lassoLayer.path = path
+            lassoLayer.lineWidth = 1.4 / zoomHint
+            lassoLayer.lineDashPattern = [NSNumber(value: 6 / zoomHint), NSNumber(value: 4 / zoomHint)]
+            CATransaction.commit()
+            return
+        case .moving(let start):
+            liveTransform = .translation(point.x - start.x, point.y - start.y)
+        case .scaling(let anchor, let startDistance):
+            liveTransform = .scale(max(0.1, point.distance(to: anchor) / startDistance), around: anchor)
+        case .rotating(let center, let startAngle):
+            liveTransform = .rotation(atan2(point.y - center.y, point.x - center.x) - startAngle, around: center)
+        }
+        updateSelectionLayer()
+        setNeedsDisplay()
+    }
+
+    private func endLasso() {
+        guard let drag = lassoDrag else { return }
+        lassoDrag = nil
+        switch drag {
+        case .drawing:
+            lassoLayer.path = nil
+            let picked = Lasso.select(document.strokes, lasso: lassoPoints)
+            lassoPoints = []
+            setSelection(picked)
+        case .moving, .scaling, .rotating:
+            let transform = liveTransform
+            guard transform != .identity else { return }
+            let ids = selection
+            document.transform(ids: ids, by: transform)
+            for id in ids { pathCache[id] = nil }
+            setSelection(ids) // Rahmen neu berechnen
+            setNeedsDisplay()
+            onChange?(document)
+        }
+    }
+
     // MARK: Pipette
 
     private func pickColor(at point: InkPoint) {
@@ -298,12 +568,23 @@ final class InkCanvasView: UIView {
     private func cancelGesture() {
         activeTouch = nil
         samples = []
+        holdTimer?.invalidate()
+        snappedToShape = false
         liveLayer.path = nil
+        lassoLayer.path = nil
+        lassoPoints = []
+        if lassoDrag != nil, liveTransform != .identity {
+            liveTransform = .identity
+            updateSelectionLayer()
+            setNeedsDisplay()
+        }
+        lassoDrag = nil
         finishErasing()
     }
 
     private func historyChanged() {
         cancelGesture()
+        clearSelection()
         pathCache = [:]
         setNeedsDisplay()
         onChange?(document)
@@ -311,82 +592,5 @@ final class InkCanvasView: UIView {
 
     private func cgRect(_ r: InkRect) -> CGRect {
         CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height).insetBy(dx: -2, dy: -2)
-    }
-}
-
-/// Scrollt und zoomt die Seite – mit Fingern. Der Stift zeichnet.
-final class PageScrollView: UIScrollView, UIScrollViewDelegate {
-    let canvas: InkCanvasView
-    private var didFit = false
-    private var lastBoundsSize: CGSize = .zero
-
-    init(pageSize: CGSize) {
-        canvas = InkCanvasView(frame: CGRect(origin: .zero, size: pageSize))
-        super.init(frame: .zero)
-        delegate = self
-        addSubview(canvas)
-        contentSize = pageSize
-        minimumZoomScale = 0.4
-        maximumZoomScale = 3
-        delaysContentTouches = false // Stift sofort an die Zeichenfläche
-        showsVerticalScrollIndicator = false
-        showsHorizontalScrollIndicator = false
-        backgroundColor = .clear
-        let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        panGestureRecognizer.allowedTouchTypes = fingers
-        pinchGestureRecognizer?.allowedTouchTypes = fingers
-        // Zwei Finger zum Scrollen: eine aufgelegte Hand verschiebt nichts.
-        panGestureRecognizer.minimumNumberOfTouches = 2
-
-        canvas.layer.shadowColor = UIColor.black.cgColor
-        canvas.layer.shadowOpacity = 0.12
-        canvas.layer.shadowRadius = 18
-        canvas.layer.shadowOffset = CGSize(width: 0, height: 10)
-        canvas.layer.shadowPath = UIBezierPath(rect: CGRect(origin: .zero, size: pageSize)).cgPath
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) wird nicht benutzt")
-    }
-
-    func setFingerDrawing(_ enabled: Bool) {
-        canvas.allowsFingerDrawing = enabled
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard bounds.width > 0, bounds.size != lastBoundsSize else { return }
-        lastBoundsSize = bounds.size
-        if !didFit {
-            didFit = true
-            let fit = (bounds.width - 48) / canvas.bounds.width
-            let scale = min(maximumZoomScale, max(minimumZoomScale, min(fit, 1.8)))
-            zoomScale = scale
-            canvas.updateResolution(zoom: scale)
-            centerPage()
-            contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
-        } else {
-            centerPage()
-        }
-    }
-
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-        canvas
-    }
-
-    func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        centerPage()
-    }
-
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        canvas.updateResolution(zoom: scale)
-    }
-
-    private func centerPage() {
-        let size = canvas.frame.size
-        let x = max(24, (bounds.width - size.width) / 2)
-        let y = max(24, (bounds.height - size.height) / 2)
-        contentInset = UIEdgeInsets(top: y, left: x, bottom: max(y, 140), right: x)
     }
 }

@@ -2,9 +2,10 @@ import InkCore
 import SwiftUI
 import UIKit
 
-/// Zustand des Editors: Werkzeug, Farben, Einstellungen pro Stift, Speichern.
+/// Zustand des Editors: Werkzeug, Farben, Einstellungen pro Stift, Seiten.
 /// Stift-Einstellungen und Farben merkt sich die App (UserDefaults).
-/// Vorerst eine Seite pro Notizbuch, lokal gespeichert.
+/// Die Striche jeder Seite liegen als Datei auf dem Gerät
+/// (Cloud-Speicher folgt in Phase B).
 @MainActor
 @Observable
 final class InkEditorModel {
@@ -20,11 +21,16 @@ final class InkEditorModel {
     private(set) var fingerDrawing = false
     private(set) var canUndo = false
     private(set) var canRedo = false
+    /// 0 = Deckblatt
+    private(set) var currentPageIndex = 0
+    private(set) var currentPageID: UUID?
+    /// Lasso: auf der aktuellen Seite ist etwas ausgewählt.
+    private(set) var hasSelection = false
+    private(set) var recognizeShapes = true
 
-    @ObservationIgnored private weak var canvas: InkCanvasView?
-    @ObservationIgnored private var fileURL: URL?
-    @ObservationIgnored private var loaded = false
-    @ObservationIgnored private var pendingStrokes: [Stroke]?
+    @ObservationIgnored private var notebookID: UUID?
+    @ObservationIgnored private var canvases: [UUID: InkCanvasView] = [:]
+    @ObservationIgnored private var pending: [UUID: [Stroke]] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
     init() {
@@ -74,6 +80,10 @@ final class InkEditorModel {
     }
 
     func selectColor(_ color: InkColor) {
+        if tool == .lasso, hasSelection {
+            currentCanvas?.recolorSelection(color) // Auswahl umfärben
+            return
+        }
         penColors[lastPen] = color
         if !isPen { tool = .pen(lastPen) } // Farbe wählen = wieder schreiben
         savePreferences()
@@ -81,6 +91,24 @@ final class InkEditorModel {
 
     func startPipette() {
         tool = .pipette
+    }
+
+    func selectLasso() {
+        tool = .lasso
+    }
+
+    func setRecognizeShapes(_ enabled: Bool) {
+        recognizeShapes = enabled
+        savePreferences()
+    }
+
+    // Auswahl (Lasso)
+    func deleteSelection() { currentCanvas?.deleteSelection() }
+    func duplicateSelection() { currentCanvas?.duplicateSelection() }
+    func clearSelection() { currentCanvas?.clearSelection() }
+
+    private var currentCanvas: InkCanvasView? {
+        currentPageID.flatMap { canvases[$0] }
     }
 
     /// Ergebnis der Pipette. Ohne Treffer bleibt die Farbe, das Werkzeug wird wieder der Stift.
@@ -109,28 +137,74 @@ final class InkEditorModel {
         savePreferences()
     }
 
-    // MARK: Verbindung zur Zeichenfläche
-
-    func attach(_ canvas: InkCanvasView) {
-        self.canvas = canvas
-        loadIfReady()
-    }
+    // MARK: Seiten
 
     func open(notebookID: UUID) {
-        fileURL = URL.applicationSupportDirectory
-            .appending(path: "Ink")
-            .appending(path: notebookID.lowercasedString)
-            .appending(path: "page-1.esro")
-        loadIfReady()
+        self.notebookID = notebookID
     }
 
-    func undo() { canvas?.undo() }
-    func redo() { canvas?.redo() }
+    /// Der Pager hat eine Seite geladen.
+    func attach(_ canvas: InkCanvasView, pageID: UUID) {
+        canvases[pageID] = canvas
+        applyTools(to: canvas)
+        canvas.onChange = { [weak self] document in
+            self?.documentChanged(document, pageID: pageID)
+        }
+        canvas.onPickColor = { [weak self] color in
+            self?.pickedColor(color)
+        }
+        canvas.onSelectionChange = { [weak self] selected in
+            guard let self, pageID == self.currentPageID else { return }
+            self.hasSelection = selected
+        }
+        canvas.load(strokes(for: pageID))
+        if pageID == currentPageID { refreshHistory() }
+    }
 
-    func documentChanged(_ document: InkDocument) {
-        canUndo = document.canUndo
-        canRedo = document.canRedo
-        pendingStrokes = document.strokes
+    /// Der Pager entlädt eine Seite (zu weit weggeblättert).
+    func release(pageID: UUID) {
+        saveNow()
+        canvases[pageID] = nil
+    }
+
+    func setCurrentPage(index: Int, id: UUID) {
+        if id != currentPageID {
+            currentCanvas?.clearSelection()
+            hasSelection = false
+        }
+        currentPageIndex = index
+        currentPageID = id
+        refreshHistory()
+    }
+
+    func undo() { currentPageID.flatMap { canvases[$0] }?.undo() }
+    func redo() { currentPageID.flatMap { canvases[$0] }?.redo() }
+
+    func applyTools(to canvas: InkCanvasView) {
+        canvas.tool = tool
+        canvas.penColor = color
+        canvas.penSettings = settings
+        canvas.eraserRadius = eraserMillimeters * PenSettings.pointsPerMillimeter
+        canvas.allowsFingerDrawing = fingerDrawing
+        canvas.recognizesShapes = recognizeShapes
+    }
+
+    func applyToolsToAll() {
+        for canvas in canvases.values { applyTools(to: canvas) }
+    }
+
+    private func refreshHistory() {
+        let document = currentPageID.flatMap { canvases[$0]?.document }
+        canUndo = document?.canUndo ?? false
+        canRedo = document?.canRedo ?? false
+    }
+
+    private func documentChanged(_ document: InkDocument, pageID: UUID) {
+        if pageID == currentPageID {
+            canUndo = document.canUndo
+            canRedo = document.canRedo
+        }
+        pending[pageID] = document.strokes
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -139,25 +213,67 @@ final class InkEditorModel {
         }
     }
 
-    /// Sofort speichern (z. B. beim Verlassen des Notizbuchs).
+    /// Alles Ungespeicherte sofort schreiben (z. B. beim Verlassen des Notizbuchs).
     func saveNow() {
         saveTask?.cancel()
-        guard let strokes = pendingStrokes, let fileURL else { return }
-        pendingStrokes = nil
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try InkCodec.encode(strokes).write(to: fileURL, options: .atomic)
-        } catch {
-            print("Seite speichern fehlgeschlagen: \(error)")
+        for (pageID, strokes) in pending {
+            guard let url = fileURL(for: pageID) else { continue }
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try InkCodec.encode(strokes).write(to: url, options: .atomic)
+            } catch {
+                print("Seite speichern fehlgeschlagen: \(error)")
+            }
+        }
+        pending = [:]
+    }
+
+    /// Früher gab es nur eine Datei pro Notizbuch – sie wird zur ersten Seite.
+    func migrateLegacyPage(to pageID: UUID) {
+        guard let notebookID, let target = fileURL(for: pageID) else { return }
+        let legacy = Self.directory(for: notebookID).appending(path: "page-1.esro")
+        let files = FileManager.default
+        guard files.fileExists(atPath: legacy.path(percentEncoded: false)),
+              !files.fileExists(atPath: target.path(percentEncoded: false))
+        else { return }
+        try? files.moveItem(at: legacy, to: target)
+        canvases[pageID]?.load(strokes(for: pageID))
+    }
+
+    /// Vorschaubild einer Seite (Papier + Striche).
+    func thumbnail(for page: Page, width: CGFloat) -> UIImage {
+        let size = CGSize(width: page.width, height: page.height)
+        let scale = width / size.width
+        let spec = PaperSpec(encoded: page.template)
+        let strokes = canvases[page.id]?.strokes ?? strokes(for: page.id)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: size.height * scale))
+        return renderer.image { context in
+            let cg = context.cgContext
+            cg.scaleBy(x: scale, y: scale)
+            PaperRenderer.draw(spec, in: cg, size: size, dirty: CGRect(origin: .zero, size: size))
+            for stroke in strokes {
+                InkRenderer.fill(InkRenderer.path(for: stroke), stroke: stroke, in: cg)
+            }
         }
     }
 
-    private func loadIfReady() {
-        guard !loaded, let canvas, let fileURL else { return }
-        loaded = true
-        if let data = try? Data(contentsOf: fileURL), let strokes = try? InkCodec.decode(data) {
-            canvas.load(strokes)
-        }
+    private func strokes(for pageID: UUID) -> [Stroke] {
+        if let unsaved = pending[pageID] { return unsaved }
+        guard let url = fileURL(for: pageID),
+              let data = try? Data(contentsOf: url),
+              let strokes = try? InkCodec.decode(data)
+        else { return [] }
+        return strokes
+    }
+
+    private func fileURL(for pageID: UUID) -> URL? {
+        notebookID.map { Self.directory(for: $0).appending(path: "\(pageID.lowercasedString).esro") }
+    }
+
+    static func directory(for notebookID: UUID) -> URL {
+        URL.applicationSupportDirectory
+            .appending(path: "Ink")
+            .appending(path: notebookID.lowercasedString)
     }
 
     // MARK: Einstellungen merken
@@ -169,6 +285,7 @@ final class InkEditorModel {
         var eraserPartial: Bool
         var eraserMillimeters: Double
         var fingerDrawing: Bool
+        var recognizeShapes: Bool?
     }
 
     private static let preferencesKey = "esro.editor.preferences"
@@ -180,7 +297,8 @@ final class InkEditorModel {
             lastPen: lastPen.rawValue,
             eraserPartial: lastEraserPartial,
             eraserMillimeters: eraserMillimeters,
-            fingerDrawing: fingerDrawing)
+            fingerDrawing: fingerDrawing,
+            recognizeShapes: recognizeShapes)
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.preferencesKey)
         }
@@ -201,6 +319,7 @@ final class InkEditorModel {
         lastEraserPartial = prefs.eraserPartial
         eraserMillimeters = prefs.eraserMillimeters
         fingerDrawing = prefs.fingerDrawing
+        recognizeShapes = prefs.recognizeShapes ?? true
     }
 }
 
@@ -219,21 +338,37 @@ extension InkColor {
     }
 }
 
-/// Ein Notizbuch zum Schreiben.
+/// Ein Notizbuch zum Schreiben: Seiten wischen, Deckblatt vorne.
 struct NotebookEditorView: View {
     let model: LibraryModel
     let notebookID: UUID
 
     @State private var editor = InkEditorModel()
+    @State private var jumpTo: UUID?
+    @State private var showPages = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let notebook = model.notebook(notebookID)
+        let pages = model.pages(in: notebookID)
+        let cover = notebook.map(CoverStyle.of) ?? .nebula
+        let title = notebook?.title ?? ""
+        let infos = pages.map { page in
+            NotebookPagerView.PageInfo(
+                id: page.id,
+                size: CGSize(width: page.width, height: page.height),
+                paper: page.template == PaperSpec.coverTemplate ? nil : PaperSpec(encoded: page.template),
+                cover: cover,
+                title: title)
+        }
         ZStack(alignment: .bottom) {
-            InkCanvasRepresentable(
-                editor: editor,
-                template: notebook.map(PaperTemplate.of) ?? .blank)
+            NotebookPagerRepresentable(editor: editor, pages: infos, jumpTo: $jumpTo)
                 .ignoresSafeArea(edges: .bottom)
             VStack(spacing: 10) {
+                if editor.hasSelection {
+                    SelectionBar(editor: editor)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 if editor.tool == .pipette {
                     Label("Tippe auf eine Linie, um ihre Farbe zu übernehmen", systemImage: "eyedropper")
                         .font(.footnote.weight(.medium))
@@ -246,50 +381,82 @@ struct NotebookEditorView: View {
             }
             .padding(.bottom, 18)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.tool)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.hasSelection)
         }
-        .background(LibraryBackground())
-        .navigationTitle(notebook?.title ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Rückgängig", systemImage: "arrow.uturn.backward") { editor.undo() }
-                    .disabled(!editor.canUndo)
-                Button("Wiederholen", systemImage: "arrow.uturn.forward") { editor.redo() }
-                    .disabled(!editor.canRedo)
-            }
+        .overlay(alignment: .top) {
+            EditorTopBar(
+                title: title,
+                pageLabel: pageLabel(count: pages.count),
+                editor: editor,
+                canDeletePage: editor.currentPageIndex > 0,
+                onBack: {
+                    editor.saveNow()
+                    dismiss()
+                },
+                onShowPages: { showPages = true },
+                onAddPage: { addPage(after: editor.currentPageID) },
+                onAddPageAtEnd: { addPage(after: nil) },
+                onDeletePage: { deleteCurrent(in: pages) })
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+        }
+        .background(EditorBackground())
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showPages) {
+            PageOverviewSheet(
+                model: model,
+                notebookID: notebookID,
+                editor: editor,
+                onSelect: { jumpTo = $0 },
+                onAdd: { addPage(after: nil) })
         }
         .task {
             editor.open(notebookID: notebookID)
+            model.ensurePages(for: notebookID)
             if let notebook { model.markOpened(notebook) }
+        }
+        .onChange(of: pages.map(\.id), initial: true) { _, ids in
+            if ids.count > 1 { editor.migrateLegacyPage(to: ids[1]) }
         }
         .onDisappear { editor.saveNow() }
     }
-}
 
-struct InkCanvasRepresentable: UIViewRepresentable {
-    let editor: InkEditorModel
-    let template: PaperTemplate
-
-    func makeUIView(context: Context) -> PageScrollView {
-        let view = PageScrollView(pageSize: CGSize(width: Page.a4.width, height: Page.a4.height))
-        view.canvas.template = template
-        view.canvas.onChange = { [weak editor] document in
-            editor?.documentChanged(document)
-        }
-        view.canvas.onPickColor = { [weak editor] color in
-            editor?.pickedColor(color)
-        }
-        editor.attach(view.canvas)
-        return view
+    private func pageLabel(count: Int) -> String {
+        editor.currentPageIndex == 0 ? "Deckblatt" : "Seite \(editor.currentPageIndex) von \(max(1, count - 1))"
     }
 
-    func updateUIView(_ view: PageScrollView, context: Context) {
-        view.canvas.tool = editor.tool
-        view.canvas.penColor = editor.color
-        view.canvas.penSettings = editor.settings
-        view.canvas.eraserRadius = editor.eraserMillimeters * PenSettings.pointsPerMillimeter
-        view.canvas.template = template
-        view.setFingerDrawing(editor.fingerDrawing)
+    private func addPage(after pageID: UUID?) {
+        jumpTo = model.addPage(to: notebookID, after: pageID)
+    }
+
+    private func deleteCurrent(in pages: [Page]) {
+        guard let id = editor.currentPageID, let page = pages.first(where: { $0.id == id }) else { return }
+        model.deletePage(page)
+    }
+}
+
+struct NotebookPagerRepresentable: UIViewRepresentable {
+    let editor: InkEditorModel
+    let pages: [NotebookPagerView.PageInfo]
+    @Binding var jumpTo: UUID?
+
+    func makeUIView(context: Context) -> NotebookPagerView {
+        let pager = NotebookPagerView(frame: .zero)
+        pager.provideCanvas = { [weak editor] canvas, id in editor?.attach(canvas, pageID: id) }
+        pager.releaseCanvas = { [weak editor] id in editor?.release(pageID: id) }
+        pager.onPageChange = { [weak editor] index, id in editor?.setCurrentPage(index: index, id: id) }
+        return pager
+    }
+
+    func updateUIView(_ pager: NotebookPagerView, context: Context) {
+        // Diese Werte lesen, damit SwiftUI bei Änderungen neu aktualisiert.
+        _ = (editor.tool, editor.color, editor.settings, editor.eraserMillimeters, editor.recognizeShapes)
+        pager.fingerDrawing = editor.fingerDrawing
+        pager.setPages(pages)
+        editor.applyToolsToAll()
+        if let target = jumpTo, pager.scroll(toPage: target, animated: true) {
+            DispatchQueue.main.async { jumpTo = nil }
+        }
     }
 }
 
@@ -320,6 +487,12 @@ struct InkToolbar: View {
             }
             .popover(isPresented: $showEraserOptions, arrowEdge: .bottom) {
                 EraserOptionsView(editor: editor)
+            }
+
+            toolButton("Lasso", selected: editor.tool == .lasso) {
+                editor.selectLasso()
+            } label: {
+                ToolIcon(kind: .lasso)
             }
 
             divider
@@ -456,6 +629,18 @@ struct PenOptionsView: View {
 
             Divider()
 
+            Toggle(isOn: Binding(get: { editor.recognizeShapes }, set: { editor.setRecognizeShapes($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Formen erkennen")
+                    Text("Am Ende des Strichs kurz halten → gerade Linie, Kreis, Rechteck, Dreieck")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Esro.indigo)
+
+            Divider()
+
             VStack(alignment: .leading, spacing: 8) {
                 Text("Schreiben mit")
                 Picker("Schreiben mit", selection: Binding(get: { editor.fingerDrawing }, set: { editor.setFingerDrawing($0) })) {
@@ -576,6 +761,7 @@ enum ToolIconKind: Equatable {
     case eraser
     case pointEraser
     case pipette
+    case lasso
 }
 
 struct ToolIcon: View {
@@ -668,6 +854,12 @@ private struct ToolIconPaths {
             tilted.addLine(to: CGPoint(x: 15, y: 11))
             dashed.addEllipse(in: CGRect(x: 3.8, y: 14.3, width: 6.4, height: 6.4))
 
+        case .lasso:
+            dashed.addEllipse(in: CGRect(x: 3.5, y: 3.5, width: 17, height: 11.5))
+            upright.move(to: CGPoint(x: 9.5, y: 14.6))
+            upright.addQuadCurve(to: CGPoint(x: 8, y: 20.5), control: CGPoint(x: 6.6, y: 17))
+            upright.addEllipse(in: CGRect(x: 7, y: 19.6, width: 2.2, height: 2.2))
+
         case .pipette:
             tilted.addLines([CGPoint(x: 10.2, y: 8.5), CGPoint(x: 13.8, y: 8.5), CGPoint(x: 13.5, y: 17.7),
                              CGPoint(x: 12, y: 20.5), CGPoint(x: 10.5, y: 17.7)])
@@ -678,3 +870,128 @@ private struct ToolIconPaths {
         }
     }
 }
+
+// MARK: - Obere Leiste
+
+/// Leiste oben im Notizbuch: zurück, Titel mit Seite, Timer, Rückgängig, +, mehr.
+struct EditorTopBar: View {
+    let title: String
+    let pageLabel: String
+    let editor: InkEditorModel
+    let canDeletePage: Bool
+    let onBack: () -> Void
+    let onShowPages: () -> Void
+    let onAddPage: () -> Void
+    let onAddPageAtEnd: () -> Void
+    let onDeletePage: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onBack) {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                    Text("Bibliothek")
+                }
+                .foregroundStyle(Esro.indigo)
+                .padding(.horizontal, 10)
+                .frame(height: 40)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onShowPages) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title.isEmpty ? "Ohne Titel" : title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.grid.2x2")
+                        Text(pageLabel).monospacedDigit()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Seitenübersicht")
+
+            Spacer(minLength: 12)
+
+            StudyTimerView(timer: StudyTimer.shared)
+
+            barButton("Rückgängig", systemImage: "arrow.uturn.backward") { editor.undo() }
+                .disabled(!editor.canUndo)
+            barButton("Wiederholen", systemImage: "arrow.uturn.forward") { editor.redo() }
+                .disabled(!editor.canRedo)
+            barButton("Neue Seite", systemImage: "plus", action: onAddPage)
+
+            Menu {
+                Button("Neue Seite danach", systemImage: "doc.badge.plus", action: onAddPage)
+                Button("Neue Seite am Ende", systemImage: "plus.rectangle.on.rectangle", action: onAddPageAtEnd)
+                Button("Seitenübersicht", systemImage: "square.grid.2x2", action: onShowPages)
+                Divider()
+                Button("Diese Seite löschen", systemImage: "trash", role: .destructive, action: onDeletePage)
+                    .disabled(!canDeletePage)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(width: 40, height: 40)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .esroGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func barButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 40, height: 40)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Aktionen für die Lasso-Auswahl. Farbe: einfach eine Farbe in der
+/// Werkzeugleiste antippen.
+struct SelectionBar: View {
+    let editor: InkEditorModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("Auswahl")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+            action("Duplizieren", systemImage: "plus.square.on.square") { editor.duplicateSelection() }
+            action("Löschen", systemImage: "trash", role: .destructive) { editor.deleteSelection() }
+            action("Fertig", systemImage: "checkmark") { editor.clearSelection() }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .esroGlass(in: Capsule())
+    }
+
+    private func action(_ title: String, systemImage: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
+        Button(role: role, action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(role == .destructive ? Color.red : Color.primary)
+    }
+}
+
+/// Ruhiger Hintergrund hinter den Seiten.
+struct EditorBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        (colorScheme == .dark ? Color(hex: 0x15161B) : Color(hex: 0xEDEEF1))
+            .ignoresSafeArea()
+    }
+}
+

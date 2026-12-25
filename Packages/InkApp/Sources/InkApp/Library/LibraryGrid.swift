@@ -263,35 +263,3 @@ struct BookCell: View {
         .foregroundStyle(.primary)
     }
 }
-
-/// Platzhalter, bis der eigene Zeichen-Editor fertig ist.
-struct NotebookPlaceholderView: View {
-    let model: LibraryModel
-    let notebookID: UUID
-
-    var body: some View {
-        let notebook = model.notebook(notebookID)
-        VStack(spacing: 24) {
-            if let notebook {
-                PaperView(template: PaperTemplate.of(notebook), spacing: 22)
-                    .frame(width: 420, height: 594)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .shadow(color: Color(hex: 0x14183C, opacity: 0.14), radius: 24, y: 14)
-                    .overlay {
-                        VStack(spacing: 10) {
-                            Image(systemName: "pencil.and.scribble").font(.largeTitle)
-                            Text("Der Zeichen-Editor kommt im nächsten Schritt.")
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LibraryBackground())
-        .navigationTitle(notebook?.title ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if let notebook { model.markOpened(notebook) }
-        }
-    }
-}

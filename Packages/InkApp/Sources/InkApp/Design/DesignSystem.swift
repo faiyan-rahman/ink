@@ -85,42 +85,109 @@ struct SectionTitle: View {
 
 // MARK: - Notizbuch-Cover
 
+/// Cover im Stil echter Hefte: flach von vorn, kaum gerundet.
+/// Eigene Entwürfe in vier Serien. Die Rohwerte der ersten Cover
+/// ("nebula", "ink", "sky" …) bleiben gleich, damit alte Notizbücher passen.
 enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
-    case nebula, ink, sky, sand, sage, coral, mars
+    // Studio: Stoffrücken, Etikett, Schriftzug
+    case sky, sand, coral, sage, lilac, gray
+    // Pastell: kleine Illustration
+    case pink, mint, peach
+    // Klassik: Materialien
+    case kraft, ink, mars, black
+    // Kosmos
+    case nebula, midnight
 
     var id: String { rawValue }
 
-    var isLight: Bool { self == .sky || self == .sand }
+    enum Series: String, CaseIterable, Identifiable {
+        case studio, pastel, classic, cosmic
 
-    enum Art { case stars, patch, lines, none }
+        var id: String { rawValue }
 
-    var art: Art {
-        switch self {
-        case .nebula: .stars
-        case .ink, .sage, .mars: .patch
-        case .sand, .sky: .lines
-        case .coral: .none
+        var displayName: String {
+            switch self {
+            case .studio: "Studio"
+            case .pastel: "Pastell"
+            case .classic: "Klassik"
+            case .cosmic: "Kosmos"
+            }
         }
     }
 
-    var background: AnyShapeStyle {
+    var series: Series {
         switch self {
-        case .nebula:
-            AnyShapeStyle(RadialGradient(
-                colors: [Color(hex: 0x8B7CFF), Color(hex: 0x4B3FD1), Color(hex: 0x1B1650)],
-                center: UnitPoint(x: 0.8, y: 0.1), startRadius: 0, endRadius: 220))
-        case .ink:
-            AnyShapeStyle(Color(hex: 0x1F2433))
-        case .sky:
-            AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xCFE3FF), Color(hex: 0x8FB6F2)], startPoint: .top, endPoint: .bottom))
-        case .sand:
-            AnyShapeStyle(Color(hex: 0xE9DCC6))
-        case .sage:
-            AnyShapeStyle(Color(hex: 0x9DB5A0))
-        case .coral:
-            AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xFF9A7A), Color(hex: 0xF0655A)], startPoint: .topLeading, endPoint: .bottomTrailing))
-        case .mars:
-            AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xE9794C), Color(hex: 0xA83A26)], startPoint: .topLeading, endPoint: .bottomTrailing))
+        case .sky, .sand, .coral, .sage, .lilac, .gray: .studio
+        case .pink, .mint, .peach: .pastel
+        case .kraft, .ink, .mars, .black: .classic
+        case .nebula, .midnight: .cosmic
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .sky: "Blau"
+        case .sand: "Sand"
+        case .coral: "Rosé"
+        case .sage: "Salbei"
+        case .lilac: "Flieder"
+        case .gray: "Grau"
+        case .pink: "Ringplanet"
+        case .mint: "Astronaut"
+        case .peach: "Mond"
+        case .kraft: "Kraftpapier"
+        case .ink: "Leder Marine"
+        case .mars: "Leder Bordeaux"
+        case .black: "Schwarz & Gold"
+        case .nebula: "Nebel"
+        case .midnight: "Sternbild"
+        }
+    }
+
+    /// Grundfarbe des Covers.
+    var base: UInt32 {
+        switch self {
+        case .sky: 0xCBD6E6
+        case .sand: 0xE7DAC2
+        case .coral: 0xEDCFCB
+        case .sage: 0xCDD8C6
+        case .lilac: 0xDCD3EA
+        case .gray: 0xD9D9DD
+        case .pink: 0xF4C9CF
+        case .mint: 0xCFE9DD
+        case .peach: 0xF7D7BE
+        case .kraft: 0xC9A679
+        case .ink: 0x26314F
+        case .mars: 0x6B2833
+        case .black: 0x1C1D22
+        case .nebula: 0x2A2170
+        case .midnight: 0x141A33
+        }
+    }
+
+    /// Farbe des Stoffrückens (Studio) bzw. der Akzente.
+    var accent: UInt32 {
+        switch self {
+        case .sky: 0x3F6FB6
+        case .sand: 0x2F3E77
+        case .coral: 0xD0646A
+        case .sage: 0x4F8262
+        case .lilac: 0x7159B5
+        case .gray: 0xE0879A
+        case .pink: 0xD9707F
+        case .mint: 0x3E8E6D
+        case .peach: 0xD98452
+        case .kraft: 0x5A3E22
+        case .ink, .mars, .black: 0xCDB27A // Gold
+        case .nebula: 0xB8A8FF
+        case .midnight: 0xE9E4C8
+        }
+    }
+
+    var isDark: Bool {
+        switch self {
+        case .ink, .mars, .black, .nebula, .midnight: true
+        default: false
         }
     }
 
@@ -129,156 +196,281 @@ enum CoverStyle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Ein Notizbuch-Cover. `depth` zeigt es leicht gedreht mit Seitenkanten
+/// (für die Auswahl), sonst flach von vorn.
 struct NotebookCoverView: View {
+    let style: CoverStyle
+    var title: String = ""
+    var depth = false
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 2, bottomLeadingRadius: 2,
+            bottomTrailingRadius: 4, topTrailingRadius: 4,
+            style: .continuous)
+        ZStack {
+            if depth {
+                // Seitenkanten hinter dem Cover
+                ForEach(1...3, id: \.self) { i in
+                    shape
+                        .fill(Color(white: 0.98 - Double(i) * 0.035))
+                        .offset(x: CGFloat(i) * 1.8, y: CGFloat(i) * 0.9)
+                }
+            }
+            CoverSurface(style: style, title: title)
+                .clipShape(shape)
+                .overlay(shape.stroke(Color.black.opacity(0.08), lineWidth: 0.5))
+        }
+        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .shadow(color: .black.opacity(depth ? 0.22 : 0.12), radius: depth ? 10 : 4, x: depth ? 6 : 0, y: depth ? 8 : 2)
+        .rotation3DEffect(.degrees(depth ? 16 : 0), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
+    }
+}
+
+/// Die Vorderseite eines Covers – skaliert sich mit der Größe
+/// (Miniatur in der Bibliothek wie auch ganzes Deckblatt).
+struct CoverSurface: View {
     let style: CoverStyle
     var title: String = ""
 
     var body: some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: 5, bottomLeadingRadius: 5,
-            bottomTrailingRadius: 13, topTrailingRadius: 13,
-            style: .continuous)
-        ZStack(alignment: .bottomLeading) {
-            shape.fill(style.background)
-            CoverArt(style: style)
-            // Buchrücken
-            LinearGradient(
-                colors: [.black.opacity(0.22), .black.opacity(0.04), .white.opacity(0.18)],
-                startPoint: .leading, endPoint: .trailing)
-                .frame(width: 11)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            // Glanz
-            LinearGradient(
-                stops: [.init(color: .white.opacity(0.28), location: 0), .init(color: .white.opacity(0), location: 0.4)],
-                startPoint: .topLeading, endPoint: .bottomTrailing)
-            if !title.isEmpty {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(style.isLight ? Color.black.opacity(0.75) : Color.white.opacity(0.92))
-                    .lineLimit(2)
-                    .padding(.leading, 20)
-                    .padding([.trailing, .bottom], 12)
-            }
-        }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
-        .clipShape(shape)
-        .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-        .shadow(color: Color(hex: 0x14183C, opacity: 0.16), radius: 14, y: 10)
-    }
-}
-
-private struct CoverArt: View {
-    let style: CoverStyle
-
-    var body: some View {
-        let ink = style.isLight ? Color(hex: 0x2A2E45) : Color.white
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            switch style.art {
-            case .stars:
-                Canvas { ctx, size in
-                    let stars: [(Double, Double, Double)] = [(0.3, 0.3, 1.2), (0.6, 0.2, 1.0), (0.75, 0.55, 1.4), (0.45, 0.7, 1.0), (0.85, 0.8, 1.0), (0.2, 0.6, 0.8)]
-                    for (x, y, r) in stars {
-                        let rect = CGRect(x: x * size.width - r, y: y * size.height - r, width: 2 * r, height: 2 * r)
-                        ctx.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.9)))
-                    }
-                }
-            case .patch:
-                // Missions-Abzeichen: Kreis mit Umlaufbahn
-                ZStack {
-                    Circle().stroke(ink, lineWidth: 2)
-                    Circle().fill(ink).padding(w * 0.11)
-                    Ellipse()
-                        .stroke(ink, lineWidth: 2)
-                        .frame(width: w * 0.52, height: w * 0.08)
-                        .rotationEffect(.degrees(-18))
-                }
-                .frame(width: w * 0.38, height: w * 0.38)
-                .opacity(0.8)
-                .position(x: w * 0.55, y: h * 0.38)
-            case .lines:
-                VStack(alignment: .leading, spacing: h * 0.045) {
-                    ForEach(0..<5, id: \.self) { _ in
-                        Rectangle().fill(ink.opacity(0.22)).frame(height: 1.5)
-                    }
-                }
-                .padding(.leading, w * 0.2)
-                .padding(.trailing, w * 0.12)
-                .padding(.top, h * 0.12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            case .none:
-                EmptyView()
+            let base = Color(hex: style.base)
+            let accent = Color(hex: style.accent)
+            ZStack(alignment: .topLeading) {
+                base
+                // leichtes Licht von oben
+                LinearGradient(colors: [.white.opacity(0.12), .clear, .black.opacity(0.08)], startPoint: .top, endPoint: .bottom)
+                CoverTexture(style: style)
+                decoration(w: w, h: h, accent: accent)
+                titleView(w: w, h: h, accent: accent)
             }
         }
+    }
+
+    @ViewBuilder
+    private func decoration(w: CGFloat, h: CGFloat, accent: Color) -> some View {
+        switch style.series {
+        case .studio:
+            // Stoffrücken links
+            ZStack(alignment: .trailing) {
+                LinearGradient(colors: [accent.opacity(0.85), accent, accent.opacity(0.9)], startPoint: .leading, endPoint: .trailing)
+                Rectangle().fill(Color.white.opacity(0.35)).frame(width: max(0.5, w * 0.004))
+            }
+            .frame(width: w * 0.085, height: h)
+            // Schriftzug unten rechts
+            Text("EsroNote")
+                .font(.system(size: w * 0.1, weight: .semibold, design: .serif).italic())
+                .foregroundStyle(accent)
+                .position(x: w * 0.66, y: h * 0.86)
+
+        case .pastel:
+            switch style {
+            case .pink:
+                PlanetView(kind: .ring, animated: false)
+                    .frame(width: w * 0.5, height: w * 0.5)
+                    .position(x: w * 0.66, y: h * 0.7)
+            case .mint:
+                AstronautView()
+                    .frame(width: w * 0.62, height: w * 0.62)
+                    .position(x: w * 0.6, y: h * 0.7)
+            default:
+                MoonShape()
+                    .fill(Color.white.opacity(0.85))
+                    .frame(width: w * 0.34, height: w * 0.34)
+                    .position(x: w * 0.68, y: h * 0.68)
+            }
+            StarDots(count: 9, seed: UInt64(style.base), color: .white.opacity(0.8))
+
+        case .classic:
+            if style == .kraft {
+                EmptyView()
+            } else {
+                // Goldene Ziernaht / Rahmen
+                RoundedRectangle(cornerRadius: w * 0.02)
+                    .stroke(accent.opacity(0.75), style: StrokeStyle(lineWidth: max(0.5, w * 0.006), dash: style == .black ? [] : [w * 0.022, w * 0.016]))
+                    .padding(w * 0.05)
+            }
+
+        case .cosmic:
+            if style == .nebula {
+                RadialGradient(colors: [Color(hex: 0x9C86FF).opacity(0.7), .clear], center: UnitPoint(x: 0.8, y: 0.15), startRadius: 0, endRadius: w * 0.9)
+                PlanetView(kind: .crystal, animated: false)
+                    .frame(width: w * 0.34, height: w * 0.34)
+                    .position(x: w * 0.74, y: h * 0.26)
+            } else {
+                Constellation(color: accent.opacity(0.75))
+            }
+            StarDots(count: 22, seed: UInt64(style.base), color: .white.opacity(0.85))
+        }
+    }
+
+    @ViewBuilder
+    private func titleView(w: CGFloat, h: CGFloat, accent: Color) -> some View {
+        if !title.isEmpty {
+            switch style.series {
+            case .studio:
+                // Etikett
+                Text(title)
+                    .font(.system(size: w * 0.072, weight: .medium))
+                    .foregroundStyle(Color(hex: 0x2B2D35))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, w * 0.04)
+                    .frame(width: w * 0.64, height: h * 0.14, alignment: .leading)
+                    .background(Color.white.opacity(0.6), in: RoundedRectangle(cornerRadius: w * 0.012))
+                    .position(x: w * 0.56, y: h * 0.2)
+            case .pastel:
+                Text(title)
+                    .font(.system(size: w * 0.07, weight: .semibold, design: .rounded))
+                    .foregroundStyle(accent)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, w * 0.045)
+                    .padding(.vertical, w * 0.025)
+                    .background(Color.white.opacity(0.75), in: Capsule())
+                    .position(x: w * 0.42, y: h * 0.18)
+            case .classic:
+                if style == .kraft {
+                    VStack(spacing: h * 0.012) {
+                        Text(title)
+                            .font(.system(size: w * 0.07, weight: .semibold, design: .serif))
+                            .foregroundStyle(Color(hex: 0x3B2A17))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.6)
+                        Rectangle().fill(Color(hex: 0x3B2A17).opacity(0.3)).frame(height: max(0.5, w * 0.003))
+                        Rectangle().fill(Color(hex: 0x3B2A17).opacity(0.3)).frame(height: max(0.5, w * 0.003))
+                    }
+                    .padding(w * 0.05)
+                    .frame(width: w * 0.66)
+                    .background(Color(hex: 0xF5EEDD), in: RoundedRectangle(cornerRadius: w * 0.015))
+                    .position(x: w * 0.5, y: h * 0.3)
+                } else {
+                    VStack(spacing: h * 0.015) {
+                        Text(title)
+                            .font(.system(size: w * 0.08, weight: .semibold, design: .serif))
+                            .foregroundStyle(accent)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.6)
+                        Rectangle().fill(accent.opacity(0.6)).frame(width: w * 0.22, height: max(0.5, w * 0.004))
+                    }
+                    .frame(width: w * 0.8)
+                    .position(x: w * 0.5, y: h * 0.4)
+                }
+            case .cosmic:
+                Text(title)
+                    .font(.system(size: w * 0.075, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .frame(width: w * 0.8, alignment: .leading)
+                    .position(x: w * 0.48, y: h * 0.84)
+            }
+        }
+    }
+}
+
+/// Feine Oberfläche: Leinen, Kraftpapier, Leder.
+private struct CoverTexture: View {
+    let style: CoverStyle
+
+    var body: some View {
+        Canvas { ctx, size in
+            var rnd = SeededRandom(seed: UInt64(style.base) &+ 7)
+            switch style.series {
+            case .studio:
+                var lines = Path()
+                var x = -size.height
+                while x < size.width {
+                    lines.move(to: CGPoint(x: x, y: size.height))
+                    lines.addLine(to: CGPoint(x: x + size.height, y: 0))
+                    x += max(2, size.width * 0.012)
+                }
+                ctx.stroke(lines, with: .color(.black.opacity(0.025)), lineWidth: 0.5)
+            case .classic:
+                let count = Int(size.width * size.height / 40)
+                let dark = style == .kraft ? Color(hex: 0x5A3E22) : Color.black
+                for _ in 0..<min(count, 4000) {
+                    let p = CGPoint(x: rnd.next() * size.width, y: rnd.next() * size.height)
+                    let r = 0.3 + rnd.next() * 0.7
+                    ctx.fill(Path(ellipseIn: CGRect(x: p.x, y: p.y, width: r, height: r)),
+                             with: .color(dark.opacity(style == .kraft ? 0.18 : 0.12)))
+                }
+            default:
+                break
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+/// Kleine Sterne (reproduzierbar verteilt).
+private struct StarDots: View {
+    let count: Int
+    let seed: UInt64
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            var rnd = SeededRandom(seed: seed)
+            for _ in 0..<count {
+                let r = (0.6 + rnd.next() * 1.2) * size.width / 160
+                let p = CGPoint(x: rnd.next() * size.width, y: rnd.next() * size.height)
+                ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(color))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Ein einfaches Sternbild mit Verbindungslinien.
+private struct Constellation: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let points: [(Double, Double)] = [(0.2, 0.25), (0.35, 0.18), (0.52, 0.3), (0.66, 0.22), (0.78, 0.38), (0.6, 0.48), (0.45, 0.42)]
+            let pts = points.map { CGPoint(x: $0.0 * size.width, y: $0.1 * size.height) }
+            var path = Path()
+            path.addLines(pts)
+            ctx.stroke(path, with: .color(color.opacity(0.6)), lineWidth: max(0.5, size.width * 0.004))
+            for p in pts {
+                let r = size.width * 0.012
+                ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(color))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Mondsichel.
+private struct MoonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var moon = Path(ellipseIn: rect)
+        let bite = Path(ellipseIn: rect.offsetBy(dx: rect.width * 0.32, dy: -rect.height * 0.12))
+        moon = moon.subtracting(bite)
+        return moon
     }
 }
 
 // MARK: - Papier
 
-enum PaperTemplate: String, CaseIterable, Identifiable, Sendable {
-    case blank, lined, grid, stars
-
-    var id: String { rawValue }
-
-    var name: String {
-        switch self {
-        case .blank: "Blanko"
-        case .lined: "Liniert"
-        case .grid: "Kariert"
-        case .stars: "Sternenraster"
-        }
-    }
-
-    static func of(_ notebook: Notebook) -> PaperTemplate {
-        PaperTemplate(rawValue: notebook.paperTemplate) ?? .blank
-    }
-}
-
+/// Vorschau eines Papiers – gezeichnet wie die echte Seite, nur verkleinert.
 struct PaperView: View {
-    let template: PaperTemplate
-    var spacing: CGFloat = 10
+    let spec: PaperSpec
 
     var body: some View {
-        Canvas { ctx, size in
-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Esro.paper))
-            switch template {
-            case .blank:
-                break
-            case .lined:
-                var path = Path()
-                var y = spacing * 1.5
-                while y < size.height {
-                    path.addRect(CGRect(x: 0, y: y, width: size.width, height: 0.7))
-                    y += spacing
-                }
-                ctx.fill(path, with: .color(Esro.indigo.opacity(0.28)))
-            case .grid:
-                var path = Path()
-                var x = spacing
-                while x < size.width {
-                    path.addRect(CGRect(x: x, y: 0, width: 0.5, height: size.height))
-                    x += spacing
-                }
-                var y = spacing
-                while y < size.height {
-                    path.addRect(CGRect(x: 0, y: y, width: size.width, height: 0.5))
-                    y += spacing
-                }
-                ctx.fill(path, with: .color(.black.opacity(0.12)))
-            case .stars:
-                var path = Path()
-                var y = spacing / 2
-                while y < size.height {
-                    var x = spacing / 2
-                    while x < size.width {
-                        path.addEllipse(in: CGRect(x: x - 0.7, y: y - 0.7, width: 1.4, height: 1.4))
-                        x += spacing
-                    }
-                    y += spacing
-                }
-                ctx.fill(path, with: .color(.black.opacity(0.3)))
+        Canvas { context, size in
+            let page = spec.pageSize
+            let scale = min(size.width / page.width, size.height / page.height)
+            context.withCGContext { cg in
+                cg.scaleBy(x: scale, y: scale)
+                let pageSize = CGSize(width: page.width, height: page.height)
+                PaperRenderer.draw(spec, in: cg, size: pageSize, dirty: CGRect(origin: .zero, size: pageSize))
             }
         }
+        .aspectRatio(spec.pageSize.width / spec.pageSize.height, contentMode: .fit)
     }
 }

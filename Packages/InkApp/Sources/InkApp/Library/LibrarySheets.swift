@@ -90,14 +90,14 @@ struct NewFolderSheet: View {
     }
 }
 
-/// Neues Notizbuch: Titel, Cover, Papier, Planet.
+/// Neues Notizbuch: oben Titel und alle Einstellungen, darunter die Cover.
 struct NewNotebookSheet: View {
     let model: LibraryModel
 
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
-    @State private var cover: CoverStyle = .nebula
-    @State private var paper: PaperTemplate = .stars
+    @State private var cover: CoverStyle = .sky
+    @State private var paper = PaperSpec.default
     @State private var folderID: UUID?
 
     init(model: LibraryModel, initialFolderID: UUID?) {
@@ -109,69 +109,25 @@ struct NewNotebookSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    HStack(alignment: .top, spacing: 20) {
-                        NotebookCoverView(style: cover, title: title)
-                            .frame(width: 110)
-                            .id(cover)
-                            .transition(.scale(scale: 0.8).combined(with: .opacity))
-                        VStack(alignment: .leading, spacing: 12) {
-                            TextField("Titel", text: $title)
-                                .font(.title3)
-                                .padding(14)
-                                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            Picker("Planet", selection: $folderID) {
-                                Text("Kein Planet").tag(UUID?.none)
-                                ForEach(model.folderChoices) { item in
-                                    Text(item.parentID == nil ? item.name : "   \(item.name)").tag(UUID?.some(item.id))
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                    }
+                    TextField("Titel des Notizbuchs", text: $title)
+                        .font(.title2.weight(.semibold))
+                        .padding(14)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                    SectionTitle(text: "COVER")
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
-                            ForEach(CoverStyle.allCases) { option in
-                                Button {
-                                    withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { cover = option }
-                                } label: {
-                                    NotebookCoverView(style: option)
-                                        .frame(width: 64)
-                                        .overlay {
-                                            if option == cover {
-                                                UnevenRoundedRectangle(topLeadingRadius: 7, bottomLeadingRadius: 7, bottomTrailingRadius: 15, topTrailingRadius: 15, style: .continuous)
-                                                    .stroke(Esro.indigo, lineWidth: 3)
-                                                    .padding(-4)
-                                            }
-                                        }
-                                }
-                                .buttonStyle(PressableStyle())
-                            }
-                        }
-                        .padding(8)
-                    }
+                    settings
 
-                    SectionTitle(text: "PAPIER")
-                    HStack(spacing: 14) {
-                        ForEach(PaperTemplate.allCases) { option in
-                            Button {
-                                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { paper = option }
-                            } label: {
-                                VStack(spacing: 8) {
-                                    PaperView(template: option)
-                                        .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .stroke(option == paper ? Esro.indigo : Color.secondary.opacity(0.25), lineWidth: option == paper ? 3 : 1)
-                                        }
-                                    Text(option.name)
-                                        .font(.caption)
-                                        .foregroundStyle(option == paper ? .primary : .secondary)
+                    ForEach(CoverStyle.Series.allCases) { series in
+                        VStack(alignment: .leading, spacing: 10) {
+                            SectionTitle(text: series.displayName.uppercased())
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 20) {
+                                    ForEach(CoverStyle.allCases.filter { $0.series == series }) { option in
+                                        coverButton(option)
+                                    }
                                 }
+                                .padding(.vertical, 10)
+                                .padding(.horizontal, 4)
                             }
-                            .buttonStyle(PressableStyle())
                         }
                     }
                 }
@@ -191,6 +147,137 @@ struct NewNotebookSheet: View {
                 }
             }
         }
+    }
+
+    /// Vorschau links, alle Einstellungen rechts – direkt unter dem Titel.
+    private var settings: some View {
+        HStack(alignment: .top, spacing: 26) {
+            VStack(spacing: 14) {
+                NotebookCoverView(style: cover, title: title, depth: true)
+                    .frame(width: 128)
+                    .id(cover)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                PaperView(spec: paper)
+                    .frame(width: 92)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
+            .frame(width: 150)
+
+            VStack(alignment: .leading, spacing: 14) {
+                option("Planet") {
+                    Picker("Planet", selection: $folderID) {
+                        Text("Kein Planet").tag(UUID?.none)
+                        ForEach(model.folderChoices) { item in
+                            Text(item.parentID == nil ? item.name : "   \(item.name)").tag(UUID?.some(item.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                option("Format") {
+                    HStack(spacing: 10) {
+                        Picker("Format", selection: $paper.format) {
+                            ForEach(PageFormat.allCases, id: \.self) { format in
+                                Text(format.displayName).tag(format)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Picker("Ausrichtung", selection: $paper.landscape) {
+                            Image(systemName: "rectangle.portrait").tag(false)
+                            Image(systemName: "rectangle").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 110)
+                        .disabled(!paper.format.allowsLandscape)
+                    }
+                }
+                option("Papier") {
+                    HStack(spacing: 8) {
+                        ForEach(PaperPattern.allCases, id: \.self) { pattern in
+                            chip(pattern.displayName, selected: paper.pattern == pattern) {
+                                paper.pattern = pattern
+                            }
+                        }
+                    }
+                }
+                option("Farbe") {
+                    HStack(spacing: 10) {
+                        ForEach(PaperColor.allCases, id: \.self) { color in
+                            let selected = paper.color == color
+                            Button {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { paper.color = color }
+                            } label: {
+                                Circle()
+                                    .fill(InkColor(rgba: color.rgba).swiftUIColor)
+                                    .frame(width: 26, height: 26)
+                                    .overlay(Circle().stroke(Color.black.opacity(0.15), lineWidth: 1))
+                                    .padding(3)
+                                    .overlay(Circle().stroke(selected ? Esro.indigo : .clear, lineWidth: 2))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(color.displayName)
+                        }
+                    }
+                }
+                Text(formatHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func coverButton(_ option: CoverStyle) -> some View {
+        let selected = option == cover
+        return Button {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { cover = option }
+        } label: {
+            VStack(spacing: 8) {
+                NotebookCoverView(style: option, title: title, depth: true)
+                    .frame(width: 86)
+                    .scaleEffect(selected ? 1.05 : 1)
+                HStack(spacing: 4) {
+                    if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Esro.indigo) }
+                    Text(option.displayName)
+                }
+                .font(.caption)
+                .foregroundStyle(selected ? .primary : .secondary)
+            }
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private func option<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+            content()
+        }
+    }
+
+    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { action() }
+        } label: {
+            Text(title)
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(selected ? Esro.indigo.opacity(0.16) : Color.secondary.opacity(0.1), in: Capsule())
+                .foregroundStyle(selected ? Esro.indigo : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// z. B. "A4 · 210 × 297 mm – lässt sich 1:1 drucken"
+    private var formatHint: String {
+        let size = paper.pageSize
+        let mm = PenSettings.pointsPerMillimeter
+        let w = Int((size.width / mm).rounded()), h = Int((size.height / mm).rounded())
+        return "\(paper.format.displayName) · \(w) × \(h) mm – lässt sich 1:1 drucken"
     }
 }
 
