@@ -19,6 +19,8 @@ final class StudyModel {
     private(set) var collectibles: [Collectible] = []
     private(set) var studyDays: [StudyDayRecord] = []
     private(set) var draws: [CardDraw] = []
+    /// Nur Admins bestimmen, was es zu sammeln gibt.
+    var isAppAdmin = false
     private(set) var lastError: String?
 
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
@@ -284,6 +286,16 @@ final class StudyModel {
 
     // MARK: Kartenpäckchen
 
+    /// Was man im Album sieht.
+    var visibleCollectibles: [Collectible] {
+        CollectibleCatalog.visible(collectibles, isAdmin: isAppAdmin, userID: userID)
+    }
+
+    /// Was aus Päckchen kommen kann.
+    var drawableCollectibles: [Collectible] {
+        CollectibleCatalog.drawable(collectibles)
+    }
+
     private var openedPacks: Set<Int> { Set(draws.map(\.packNumber)) }
 
     private var earnedPacks: Int { CardPacks.earned(studyWeeks: rewardStats.studyWeeks) }
@@ -302,8 +314,8 @@ final class StudyModel {
     /// Nächstes Päckchen öffnen: Die Karten gehören sofort dir, auch wenn die App
     /// beim Aufdecken geschlossen wird.
     func openNextPack() -> [PackCard] {
-        guard let pack = CardPacks.nextPack(earned: earnedPacks, opened: openedPacks), !collectibles.isEmpty else { return [] }
-        let drawn = CardPacks.draw(packNumber: pack, from: collectibles)
+        guard let pack = CardPacks.nextPack(earned: earnedPacks, opened: openedPacks), !drawableCollectibles.isEmpty else { return [] }
+        let drawn = CardPacks.draw(packNumber: pack, from: drawableCollectibles)
         var result: [PackCard] = []
         for (slot, item) in drawn.enumerated() {
             // Bereits gezogene Karten dieses Päckchens zählen mit: `draws` wächst in der Schleife.
@@ -317,6 +329,7 @@ final class StudyModel {
 
     /// Stücke von vor den Päckchen haben noch keine Nummer.
     func assignMissingNumbers() {
+        guard isAppAdmin else { return } // andere dürfen Sammelstücke nicht ändern
         var next = (collectibles.map(\.number).max() ?? 0) + 1
         // Fremde Stücke aus dem Katalog darf man nicht ändern.
         for index in collectibles.indices where collectibles[index].number == 0 && isMine(collectibles[index]) {
@@ -327,9 +340,9 @@ final class StudyModel {
         }
     }
 
-    /// Eigene Stücke darf man ändern, welche aus dem Katalog nur sammeln.
+    /// Nur Admins ändern ihre Stücke, alle anderen sammeln nur.
     func isMine(_ item: Collectible) -> Bool {
-        item.ownerID == userID
+        isAppAdmin && item.ownerID == userID
     }
 
     /// Für alle freigeben. Die Datenbank lehnt das ab, wenn man kein Admin ist.

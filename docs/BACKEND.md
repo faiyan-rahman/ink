@@ -54,7 +54,7 @@ Grenze: Geht eine Geräteuhr falsch, stimmt LWW nicht. Später ggf. Hybrid Logic
 
 ## Gemeinsamer Katalog
 
-Sammelstücke mit `published = true` sieht jeder angemeldete Benutzer, ihre Bilder darf er aus dem Ordner des Besitzers im Bucket `images` lesen. Veröffentlichen dürfen nur Konten in `app_admins`: Das prüfen die RLS-Regeln beim Schreiben, die App blendet den Knopf nur aus. Admins trägt man im Dashboard ein. Gezogene Karten (`card_draws`) gehören weiter jedem selbst. Zurückziehen heißt löschen (`deleted_at`), nie `published` wieder ausschalten: Sonst bekämen andere Geräte die Änderung nicht mehr mit.
+Sammelstücke mit `published = true` sieht jeder angemeldete Benutzer, ihre Bilder darf er aus dem Ordner des Besitzers im Bucket `images` lesen. Sammelstücke anlegen, ändern und veröffentlichen dürfen nur Konten in `app_admins`: Das prüfen die RLS-Regeln beim Schreiben, die App blendet die Knöpfe nur aus. Alle anderen sammeln nur. Admins trägt man im Dashboard ein. Gezogene Karten (`card_draws`) gehören weiter jedem selbst. Zurückziehen heißt löschen (`deleted_at`), nie `published` wieder ausschalten: Sonst bekämen andere Geräte die Änderung nicht mehr mit.
 
 ## Später
 

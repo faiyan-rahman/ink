@@ -126,6 +126,7 @@ final class LibraryModel {
         Task { [weak self, backend, userID] in
             let isAdmin = await AppAdmin.isAdmin(userID, backend: backend)
             self?.isAppAdmin = isAdmin
+            self?.study.isAppAdmin = isAdmin
         }
         study.start()
         live.resume()

@@ -42,6 +42,10 @@ final class InkEditorModel {
     private(set) var toolbarOffset = CGSize.zero
     /// An welchem Rand die Leiste senkrecht angedockt ist.
     private(set) var toolbarDock = ToolbarDock.free
+    /// Ausgewählter PDF-Text.
+    private(set) var selectedPDFText: String?
+    /// Die laufende Suche in der PDF.
+    private(set) var searchSession: PDFSearchSession?
     /// Vorderseite einer Lernkarte, während die Rückseite eingekreist wird.
     var pendingCardFront: Data?
     /// Das Lineal (`nil` = ausgeblendet). Es bleibt beim Blättern an seinem Platz.
@@ -63,6 +67,8 @@ final class InkEditorModel {
     /// Für die Live-Übertragung.
     @ObservationIgnored var onLocalDelta: (@MainActor (UUID, PageDelta) -> Void)?
     @ObservationIgnored var onLiveStroke: (@MainActor (UUID, Stroke) -> Void)?
+    /// Zu einer Seite blättern (Suche).
+    @ObservationIgnored var onJumpToPage: (@MainActor (UUID) -> Void)?
     /// Stand, den die anderen Geräte schon kennen.
     @ObservationIgnored private var liveBaselines: [UUID: PageContent] = [:]
 
@@ -136,6 +142,72 @@ final class InkEditorModel {
 
     func selectLaser() {
         tool = .laser
+    }
+
+    // MARK: PDF-Text
+
+    func selectPDFText() {
+        tool = .pdfText
+    }
+
+    func copySelectedText() {
+        if let selectedPDFText { UIPasteboard.general.string = selectedPDFText }
+    }
+
+    func highlightSelectedText() {
+        currentCanvas?.highlightTextSelection(color: penColors[.highlighter] ?? .highlightYellow)
+    }
+
+    func noteFromSelectedText() {
+        guard let text = selectedPDFText else { return }
+        currentCanvas?.clearTextSelection()
+        tool = .elements
+        applyToolsToAll()
+        currentCanvas?.addNote(text: text)
+    }
+
+    func clearTextSelection() {
+        currentCanvas?.clearTextSelection()
+    }
+
+    // MARK: PDF-Suche
+
+    func startSearch(_ session: PDFSearchSession) {
+        searchSession = session
+        showSearchResults()
+        if let page = session.current?.pageID { onJumpToPage?(page) }
+    }
+
+    func moveSearch(forward: Bool) {
+        guard var session = searchSession else { return }
+        if forward {
+            session.cursor.next()
+        } else {
+            session.cursor.previous()
+        }
+        searchSession = session
+        showSearchResults()
+        if let page = session.current?.pageID { onJumpToPage?(page) }
+    }
+
+    func endSearch() {
+        searchSession = nil
+        showSearchResults()
+    }
+
+    /// Treffer auf allen geladenen Seiten zeigen, auch auf den Nachbarn.
+    private func showSearchResults() {
+        for (pageID, canvas) in canvases { showSearchResults(on: canvas, pageID: pageID) }
+    }
+
+    private func showSearchResults(on canvas: InkCanvasView, pageID: UUID) {
+        guard let session = searchSession else {
+            canvas.showSearchHits(all: [], current: [])
+            return
+        }
+        let current = session.current
+        let all = session.hits.filter { $0.pageID == pageID && $0.id != current?.id }.flatMap(\.rects)
+        canvas.showSearchHits(all: all, current: current?.pageID == pageID ? (current?.rects ?? []) : [])
     }
 
     func updateSelectedElement(_ change: (inout PageElement) -> Void) {
@@ -247,6 +319,8 @@ final class InkEditorModel {
         guard pane != activePane else { return }
         currentCanvas?.clearSelection()
         currentCanvas?.deselectElement()
+        currentCanvas?.clearTextSelection()
+        selectedPDFText = nil
         hasSelection = false
         selectedElement = nil
         activePane = pane
@@ -285,6 +359,11 @@ final class InkEditorModel {
         canvas.onRulerChange = { [weak self] changed in self?.setRuler(changed) }
         canvas.ruler = ruler
         canvas.onLiveStroke = { [weak self] stroke in self?.onLiveStroke?(pageID, stroke) }
+        canvas.onTextSelection = { [weak self] text in
+            guard let self, pageID == self.currentPageID else { return }
+            self.selectedPDFText = text
+        }
+        showSearchResults(on: canvas, pageID: pageID)
         canvas.load(content(for: pageID))
         liveBaselines[pageID] = canvas.document.content
         if pageID == currentPageID { refreshHistory() }
@@ -316,8 +395,10 @@ final class InkEditorModel {
         if id != currentPageID {
             currentCanvas?.clearSelection()
             currentCanvas?.deselectElement()
+            currentCanvas?.clearTextSelection()
             hasSelection = false
             selectedElement = nil
+            selectedPDFText = nil
         }
         currentPageIndex = index
         currentPageID = id
@@ -693,6 +774,7 @@ struct NotebookEditorView: View {
     @State private var splitDragStart: CGFloat?
     @State private var showSplitPicker = false
     @State private var cardCapture: CardCapture?
+    @State private var showSearch = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showPages = false
     @State private var pagesTab = PageOverviewTab.pages
@@ -805,7 +887,12 @@ struct NotebookEditorView: View {
         ZStack(alignment: .bottom) {
             panes
                 .ignoresSafeArea(edges: .bottom)
-            ToolDock(editor: editor, model: model, onMakeCard: { makeCard() })
+            ToolDock(
+                editor: editor,
+                model: model,
+                isPDF: model.pdfNotebookIDs.contains(activeID),
+                onMakeCard: { makeCard() },
+                onShowSearch: { showSearch = true })
         }
         .overlay(alignment: .top) {
             EditorTopBar(
@@ -837,6 +924,8 @@ struct NotebookEditorView: View {
                     namingPage = page
                 },
                 onExport: { showExport = true },
+                canSearch: model.pdfNotebookIDs.contains(activeID),
+                onSearch: { showSearch = true },
                 canSplit: sizeClass != .compact,
                 isSplit: secondaryID != nil,
                 onToggleSplit: {
@@ -865,6 +954,9 @@ struct NotebookEditorView: View {
         }
         .sheet(isPresented: $showExport) {
             PDFExportSheet(model: model, notebookID: activeID, editor: editor)
+        }
+        .sheet(isPresented: $showSearch) {
+            PDFSearchSheet(model: model, notebookID: activeID, editor: editor)
         }
         .sheet(item: $cardCapture) { capture in
             LassoCardSheet(model: model, capture: capture) { front in
@@ -896,6 +988,7 @@ struct NotebookEditorView: View {
             model.pageFileObserver = notebookID
             model.openTab(notebookID)
             let live = model.live
+            editor.onJumpToPage = { pageID in jump(to: pageID) }
             editor.onLocalDelta = { pageID, delta in live.sendDelta(pageID: pageID, delta: delta) }
             editor.onLiveStroke = { pageID, stroke in live.sendLiveStroke(pageID: pageID, stroke: stroke) }
             live.onRemoteDelta = { [editor] pageID, delta in editor.applyRemote(delta, pageID: pageID) }
@@ -1133,7 +1226,9 @@ enum ToolbarDock: String {
 struct ToolDock: View {
     let editor: InkEditorModel
     let model: LibraryModel
+    let isPDF: Bool
     let onMakeCard: () -> Void
+    let onShowSearch: () -> Void
 
     @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
@@ -1173,6 +1268,7 @@ struct ToolDock: View {
                 InkToolbar(
                     editor: editor,
                     model: model,
+                    isPDF: isPDF,
                     popoverEdge: popoverEdge(toolbar: position, in: size),
                     onPhoto: { purpose in
                         photoPurpose = purpose
@@ -1267,6 +1363,16 @@ struct ToolDock: View {
     @ViewBuilder
     private var bars: some View {
         VStack(spacing: 10) {
+            if let session = editor.searchSession {
+                PDFSearchBar(editor: editor, session: session, onList: onShowSearch)
+            }
+            if editor.selectedPDFText != nil {
+                PDFTextBar(editor: editor)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if editor.tool == .pdfText, editor.selectedPDFText == nil {
+                hint("Über den Text fahren, um ihn auszuwählen", systemImage: "text.cursor")
+            }
             if let element = editor.selectedElement {
                 // Auf dem iPhone ist die Leiste breiter als der Bildschirm.
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1392,6 +1498,7 @@ struct ToolDock: View {
 struct InkToolbar: View {
     let editor: InkEditorModel
     let model: LibraryModel
+    let isPDF: Bool
     let popoverEdge: Edge
     let onPhoto: (PhotoPurpose) -> Void
     let onDrag: (DragGesture.Value) -> Void
@@ -1460,6 +1567,15 @@ struct InkToolbar: View {
             } label: {
                 Image(systemName: "textformat")
                     .font(.system(size: 19, weight: .medium))
+            }
+
+            if isPDF {
+                toolButton("Text auswählen", selected: editor.tool == .pdfText) {
+                    editor.selectPDFText()
+                } label: {
+                    Image(systemName: "text.cursor")
+                        .font(.system(size: 19, weight: .medium))
+                }
             }
 
             toolButton("Einfügen", selected: false) {
@@ -1918,6 +2034,8 @@ struct EditorTopBar: View {
     let onToggleBookmark: (Page) -> Void
     let onNameSection: (Page) -> Void
     let onExport: () -> Void
+    let canSearch: Bool
+    let onSearch: () -> Void
     let canSplit: Bool
     let isSplit: Bool
     let onToggleSplit: () -> Void
@@ -1985,6 +2103,9 @@ struct EditorTopBar: View {
                     onToggleBookmark(currentPage)
                 }
                 .foregroundStyle(currentPage.isBookmarked ? Esro.indigo : Color.primary)
+            }
+            if canSearch {
+                barButton("In der PDF suchen", systemImage: "magnifyingglass", action: onSearch)
             }
             if !isCompact {
                 barButton("Neue Seite", systemImage: "plus", action: onAddPage)

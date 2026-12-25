@@ -103,8 +103,10 @@ struct VitrineView: View {
         .navigationTitle("Vitrine")
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Hinzufügen", systemImage: "plus") { showAdd = true }
+            if model.isAppAdmin {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Hinzufügen", systemImage: "plus") { showAdd = true }
+                }
             }
             if model.isAppAdmin, !unpublishedOwn.isEmpty {
                 ToolbarItem(placement: .secondaryAction) {
@@ -149,14 +151,14 @@ struct VitrineView: View {
         study.collectibles.filter { study.isMine($0) && !$0.isPublished }
     }
 
-    private var figures: [Collectible] { study.collectibles.filter { $0.kind == .figure } }
+    private var figures: [Collectible] { study.visibleCollectibles.filter { $0.kind == .figure } }
 
     // MARK: Päckchen
 
     private var packTile: some View {
         let available = study.availablePacks
         let thisWeek = StudyWeeks.daysThisWeek(days: study.learningDays)
-        let canOpen = available > 0 && !study.collectibles.isEmpty
+        let canOpen = available > 0 && !study.drawableCollectibles.isEmpty
         return HStack(spacing: 18) {
             CardPackView(week: nil)
                 .frame(width: sizeClass == .compact ? 78 : 104)
@@ -175,8 +177,10 @@ struct VitrineView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Esro.indigo)
-                } else if study.collectibles.isEmpty {
-                    Text("Lade zuerst Bilder hoch. Tippe dafür oben auf das Plus.")
+                } else if study.drawableCollectibles.isEmpty {
+                    Text(model.isAppAdmin
+                        ? "Lade zuerst Bilder hoch und gib sie für alle frei. Tippe dafür oben auf das Plus."
+                        : "Hier gibt es bald etwas zu sammeln.")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -237,13 +241,13 @@ struct VitrineView: View {
     // MARK: Album
 
     private var albumItems: [Collectible] {
-        guard let filter else { return study.collectibles }
-        return study.collectibles.filter { $0.rarity == filter }
+        guard let filter else { return study.visibleCollectibles }
+        return study.visibleCollectibles.filter { $0.rarity == filter }
     }
 
     private var albumSection: some View {
-        let total = study.collectibles.count
-        let owned = study.collectibles.filter { study.copies(of: $0) > 0 }.count
+        let total = study.visibleCollectibles.count
+        let owned = study.visibleCollectibles.filter { study.copies(of: $0) > 0 }.count
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("ALBUM")
@@ -265,7 +269,9 @@ struct VitrineView: View {
                 }
             }
             if total == 0 {
-                Text("Lade deine schönsten Bilder hoch und gib jedem eine Seltenheit. Dann ziehst du sie aus Päckchen, jede Lernwoche eines.")
+                Text(model.isAppAdmin
+                    ? "Lade die schönsten Bilder hoch und gib jedem eine Seltenheit. Daraus ziehen dann alle ihre Karten."
+                    : "Jede Lernwoche bringt ein Päckchen. Die Karten erscheinen dann hier.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
             } else {
@@ -286,11 +292,20 @@ struct VitrineView: View {
         } label: {
             ZStack(alignment: .topTrailing) {
                 if copies > 0 {
-                    CollectionCardView(card: item, total: study.collectibles.count, tilt: .zero)
+                    CollectionCardView(card: item, total: study.visibleCollectibles.count, tilt: .zero)
                 } else {
                     MissingCardView(number: item.number)
                 }
-                if copies > 1 {
+                if !item.isPublished {
+                    Text("ENTWURF")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Esro.indigo, in: Capsule())
+                        .padding(6)
+                } else if copies > 1 {
                     Text("×\(copies)")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
@@ -580,7 +595,7 @@ struct CardInspector: View {
 
     var body: some View {
         InspectorFrame(title: card.title, subtitle: card.rarity.name + " · Nº " + String(format: "%03d", card.number), shareImage: shareImage) {
-            CollectionCardView(card: card, total: model.study.collectibles.count, tilt: tilt)
+            CollectionCardView(card: card, total: model.study.visibleCollectibles.count, tilt: tilt)
                 .modifier(TiltModifier(tilt: $tilt))
                 .padding(28)
                 .frame(maxWidth: 520)

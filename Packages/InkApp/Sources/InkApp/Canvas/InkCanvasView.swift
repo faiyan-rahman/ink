@@ -13,6 +13,8 @@ enum CanvasTool: Equatable {
     case elements
     /// Zeigen: Die Spur verblasst von selbst und wird nicht gespeichert.
     case laser
+    /// Text einer PDF-Seite auswählen (auch mit dem Finger).
+    case pdfText
 }
 
 /// Die Zeichenfläche einer Seite (Größe = Seite in Punkten).
@@ -29,6 +31,7 @@ final class InkCanvasView: UIView {
             cancelGesture()
             if tool != .lasso { clearSelection() }
             if tool != .elements { deselectElement() }
+            if tool != .pdfText { clearTextSelection() }
         }
     }
     /// Stift kurz halten → gerade Linie, Kreis, Rechteck, Dreieck.
@@ -69,6 +72,10 @@ final class InkCanvasView: UIView {
     var onActivate: (@MainActor () -> Void)?
     /// Der entstehende Strich, gedrosselt, für andere Geräte.
     var onLiveStroke: (@MainActor (Stroke) -> Void)?
+    /// PDF-Seite: Hier lässt sich Text auswählen.
+    var textSelector: PDFTextSelector?
+    /// Ausgewählter PDF-Text (`nil` = keiner).
+    var onTextSelection: (@MainActor (String?) -> Void)?
 
     private(set) var document = InkDocument()
     private var pathCache: [UUID: CGPath] = [:]
@@ -117,6 +124,11 @@ final class InkCanvasView: UIView {
     private var laserTrail: [(point: CGPoint, time: CFTimeInterval)] = []
     private var laserLink: CADisplayLink?
 
+    // PDF: Auswahl und Suchtreffer
+    private let textSelectionLayer = CAShapeLayer()
+    private let searchLayer = CAShapeLayer()
+    private let searchCurrentLayer = CAShapeLayer()
+
     // Live
     private let remoteLiveLayer = CAShapeLayer()
     private var lastLiveSend: TimeInterval = 0
@@ -158,6 +170,12 @@ final class InkCanvasView: UIView {
         laserLayer.shadowOffset = .zero
         layer.addSublayer(laserLayer)
         layer.addSublayer(remoteLiveLayer)
+        searchLayer.fillColor = UIColor.systemYellow.withAlphaComponent(0.28).cgColor
+        searchCurrentLayer.fillColor = UIColor.systemOrange.withAlphaComponent(0.45).cgColor
+        textSelectionLayer.fillColor = UIColor(Esro.indigo).withAlphaComponent(0.28).cgColor
+        for overlay in [searchLayer, searchCurrentLayer, textSelectionLayer] {
+            layer.addSublayer(overlay)
+        }
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(imageArrived), name: .pageImageArrived, object: nil)
@@ -203,7 +221,7 @@ final class InkCanvasView: UIView {
         guard abs(contentScaleFactor - scale) > 0.01 else { return }
         zoomHint = max(zoom, 0.3)
         contentScaleFactor = scale
-        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer, laserLayer, remoteLiveLayer] {
+        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer, laserLayer, remoteLiveLayer, textSelectionLayer, searchLayer, searchCurrentLayer] {
             sub.contentsScale = scale
         }
         elementOverlay?.contentScaleFactor = scale
@@ -375,7 +393,7 @@ final class InkCanvasView: UIView {
 
     /// Gehört das Wischen hier dem Werkzeug statt dem Blättern?
     func hasElementForFinger(at point: CGPoint) -> Bool {
-        if tool == .laser { return true }
+        if tool == .laser || (tool == .pdfText && textSelector != nil) { return true }
         return tool == .elements && topElement(at: InkPoint(point.x, point.y)) != nil
     }
 
@@ -393,16 +411,17 @@ final class InkCanvasView: UIView {
     }
 
     /// Neue Haftnotiz in der Mitte der Seite, gleich zum Schreiben bereit.
-    func addNote() {
+    func addNote(text: String = "") {
         deselectElement()
         let element = PageElement(
-            kind: .note, x: Double(bounds.midX), y: Double(bounds.midY),
+            kind: .note, text: text, x: Double(bounds.midX), y: Double(bounds.midY),
             width: 190, font: "sf-rounded", size: 17)
         document.checkpoint()
         document.mutateElements { $0.append(element) }
         selectElement(element.id)
-        isNewElement = true
         onChange?(document)
+        guard text.isEmpty else { return } // mit Inhalt nur zeigen, nicht gleich Tastatur öffnen
+        isNewElement = true
         elementOverlay?.beginEditing()
     }
 
@@ -521,6 +540,56 @@ final class InkCanvasView: UIView {
         }
     }
 
+    // MARK: PDF-Text
+
+    private func path(for rects: [CGRect]) -> CGPath {
+        let path = CGMutablePath()
+        for rect in rects {
+            path.addRoundedRect(in: rect, cornerWidth: min(2, rect.width / 2), cornerHeight: min(2, rect.height / 2))
+        }
+        return path
+    }
+
+    private func setPath(_ rects: [CGRect], on target: CAShapeLayer) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        target.path = rects.isEmpty ? nil : path(for: rects)
+        CATransaction.commit()
+    }
+
+    /// Suchtreffer auf dieser Seite zeigen; der aktuelle ist kräftiger.
+    func showSearchHits(all: [CGRect], current: [CGRect]) {
+        setPath(all, on: searchLayer)
+        setPath(current, on: searchCurrentLayer)
+    }
+
+    func clearTextSelection() {
+        textSelector?.clear()
+        setPath([], on: textSelectionLayer)
+        onTextSelection?(nil)
+    }
+
+    private func updateTextSelection() {
+        setPath(textSelector?.rects ?? [], on: textSelectionLayer)
+    }
+
+    /// Auswahl als Textmarker-Striche: wird gespeichert, gesichert und mit exportiert.
+    func highlightTextSelection(color: InkColor) {
+        guard let rects = textSelector?.rects, !rects.isEmpty else { return }
+        let strokes = rects.map { rect -> Stroke in
+            let steps = max(2, Int(rect.width / 8))
+            let samples = (0...steps).map { step in
+                StrokeSample(Double(rect.minX) + Double(rect.width) * Double(step) / Double(steps), Double(rect.midY))
+            }
+            return Stroke(pen: .highlighter, color: color, width: max(4, Double(rect.height)), samples: samples)
+        }
+        document.checkpoint()
+        document.mutate { $0 += strokes }
+        clearTextSelection()
+        setNeedsDisplay()
+        onChange?(document)
+    }
+
     // MARK: Laser
 
     private func addLaserPoints(_ touches: [UITouch]) {
@@ -616,7 +685,7 @@ final class InkCanvasView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         onActivate?()
         guard activeTouch == nil,
-              let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette || tool == .elements || tool == .laser })
+              let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette || tool == .elements || tool == .laser || tool == .pdfText })
         else { return }
         activeTouch = touch
         startTime = touch.timestamp
@@ -645,6 +714,9 @@ final class InkCanvasView: UIView {
             }
         case .laser:
             addLaserPoints([touch])
+        case .pdfText:
+            textSelector?.begin(at: touch.location(in: self))
+            updateTextSelection()
         case .pipette:
             break
         }
@@ -674,6 +746,9 @@ final class InkCanvasView: UIView {
             if isDraggingElement { elementOverlay?.continueDrag(touch) }
         case .laser:
             addLaserPoints(coalesced)
+        case .pdfText:
+            textSelector?.extend(to: touch.location(in: self))
+            updateTextSelection()
         case .pipette:
             break
         }
@@ -703,6 +778,9 @@ final class InkCanvasView: UIView {
             }
         case .laser:
             break // Die Spur verblasst von selbst.
+        case .pdfText:
+            let text = textSelector?.text ?? ""
+            onTextSelection?(text.isEmpty ? nil : text)
         }
         holdTimer?.invalidate()
         activeTouch = nil

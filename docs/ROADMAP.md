@@ -8,7 +8,7 @@ Stand: 25.12.2026. Reihenfolge nach Wirkung: erst Datensicherheit und Fundament,
 | **B · Echte Notizbücher** | **Seiten in die Cloud** (Storage, Backup + Wiederherstellung) · Register/Inhaltsverzeichnis, Lesezeichen, PDF-Export (druckfertig) | gebaut, Test auf dem iPad offen |
 | **C · Live-Übertragung** ⭐ | iPad → iPhone live, „Folgen“-Modus, Präsenz („iPad schreibt gerade …“), Seiten von zwei Geräten zusammenführen. Mac folgt mit Phase J. | gebaut, Test auf zwei Geräten offen |
 | **D · Premium-Optik** | 3D-Notizbücher, 20+ Cover (eigenes Foto), Lieblingsplaneten, eigene Planeten, Haptik, Übergänge | gebaut, Test auf dem iPad offen |
-| **E · PDFs & Dokumente** | PDF-Bereich neben Notizbüchern, auf PDFs schreiben, Seite an Seite, Word → PDF (PDF → Word: externer Dienst, später) | gebaut, Test auf dem iPad offen |
+| **E · PDFs & Dokumente** | PDF-Bereich neben Notizbüchern, auf PDFs schreiben, Suche und Textauswahl, Seite an Seite, Word → PDF (PDF → Word: externer Dienst, später) | gebaut, Test auf dem iPad offen |
 | **F · Lernwerkzeuge** | Lernkarten mit Zeichenfenster, Lasso → Karte, Gewohnheiten als Jahresbild, Tagesaufgaben, Lernplaner, Erinnerungen (lokal), Wissenskarte | gebaut, Test offen |
 | **F+ · Belohnungen** | Kartenpäckchen mit Seltenheiten und Doppelten, Album, Vitrine mit Figuren und Artefakten, Lernwochen · Wettbewerb mit Freunden (braucht TestFlight, Phase J) | Päckchen gebaut, Freunde offen |
 | **G · Unendliches Whiteboard** | endlose Fläche, Übersichtskarte, gekachelte Darstellung | |

@@ -163,6 +163,7 @@ final class NotebookPagerView: UIScrollView, UIScrollViewDelegate {
         }
         let page = PageScrollView(pageSize: info.size, cover: cover)
         page.canvas.paper = info.paper
+        page.canvas.textSelector = info.pdf.map { PDFTextSelector(ref: $0) }
         page.fingerDrawing = fingerDrawing
         page.onZoomChanged = { [weak self] zoomed in
             // Gezoomt: nicht blättern, damit man in der Seite verschieben kann.
