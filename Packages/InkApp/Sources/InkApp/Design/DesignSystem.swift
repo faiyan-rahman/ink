@@ -511,7 +511,7 @@ private struct CoverTexture: View {
 }
 
 /// Kleine Sterne (reproduzierbar verteilt).
-private struct StarDots: View {
+struct StarDots: View {
     let count: Int
     let seed: UInt64
     let color: Color
