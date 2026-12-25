@@ -37,6 +37,12 @@ public struct StoragePath: Hashable, Sendable, CustomStringConvertible {
                     file: imageID.lowercasedString + "." + fileExtension.lowercased())
     }
 
+    /// Die Liste der eigenen Sticker. Liegt bei den Zeichnungen, weil der
+    /// Bilder-Bucket nur Bildformate annimmt.
+    public static func stickerLibrary(ownerID: UUID) -> StoragePath {
+        StoragePath(bucket: .drawings, ownerID: ownerID, file: "sticker-library.json")
+    }
+
     /// Gehört dieser Pfad (laut RLS-Regel) dem Benutzer?
     public static func isOwned(_ path: String, by ownerID: UUID) -> Bool {
         path.hasPrefix(ownerID.lowercasedString + "/")

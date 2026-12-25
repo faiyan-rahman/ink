@@ -32,10 +32,17 @@ public struct SupabaseBlobStore: BlobStore {
                 data: data,
                 options: FileOptions(
                     cacheControl: "0",               // Zeichnungen ändern sich ständig
-                    contentType: "application/octet-stream",
+                    contentType: Self.contentType(for: path),
                     upsert: true                      // überschreiben statt Fehler
                 )
             )
+    }
+
+    /// Der Bilder-Bucket nimmt nur echte Bildtypen an.
+    private static func contentType(for path: StoragePath) -> String {
+        if path.path.hasSuffix(".png") { return "image/png" }
+        if path.path.hasSuffix(".jpg") { return "image/jpeg" }
+        return "application/octet-stream"
     }
 
     public func remove(at path: StoragePath) async throws {

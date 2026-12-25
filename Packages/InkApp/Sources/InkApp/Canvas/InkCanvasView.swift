@@ -11,6 +11,8 @@ enum CanvasTool: Equatable {
     case lasso
     /// Textblasen und Sticker: Tippen legt an oder wählt aus (auch mit dem Finger).
     case elements
+    /// Zeigen: Die Spur verblasst von selbst und wird nicht gespeichert.
+    case laser
 }
 
 /// Die Zeichenfläche einer Seite (Größe = Seite in Punkten).
@@ -106,6 +108,11 @@ final class InkCanvasView: UIView {
     /// Der Finger zieht gerade ein Element, das er direkt angefasst hat.
     private var isDraggingElement = false
 
+    // Laser
+    private let laserLayer = CAShapeLayer()
+    private var laserTrail: [(point: CGPoint, time: CFTimeInterval)] = []
+    private var laserLink: CADisplayLink?
+
     // Lineal
     private var rulerView: PageRulerView?
     /// Der Strich läuft an dieser Kante entlang (siehe `Ruler.snapEdge`).
@@ -131,6 +138,24 @@ final class InkCanvasView: UIView {
         handleLayer.fillColor = UIColor.white.cgColor
         handleLayer.strokeColor = UIColor(Esro.indigo).cgColor
         layer.addSublayer(handleLayer)
+
+        laserLayer.fillColor = nil
+        laserLayer.strokeColor = UIColor.systemRed.cgColor
+        laserLayer.lineCap = .round
+        laserLayer.lineJoin = .round
+        laserLayer.shadowColor = UIColor.systemRed.cgColor
+        laserLayer.shadowOpacity = 0.9
+        laserLayer.shadowRadius = 6
+        laserLayer.shadowOffset = .zero
+        layer.addSublayer(laserLayer)
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(imageArrived), name: .pageImageArrived, object: nil)
+    }
+
+    @objc private func imageArrived() {
+        setNeedsDisplay()
+        elementOverlay?.setNeedsDisplay()
     }
 
     @available(*, unavailable)
@@ -168,7 +193,7 @@ final class InkCanvasView: UIView {
         guard abs(contentScaleFactor - scale) > 0.01 else { return }
         zoomHint = max(zoom, 0.3)
         contentScaleFactor = scale
-        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer] {
+        for sub in [liveLayer, eraserRing, lassoLayer, selectionLayer, handleLayer, laserLayer] {
             sub.contentsScale = scale
         }
         elementOverlay?.contentScaleFactor = scale
@@ -281,9 +306,37 @@ final class InkCanvasView: UIView {
         document.elements.last { ElementStyle.contains($0, point: point) }
     }
 
-    /// Liegt hier ein Element, das der Finger gerade verschieben dürfte?
+    /// Gehört das Wischen hier dem Werkzeug statt dem Blättern?
     func hasElementForFinger(at point: CGPoint) -> Bool {
-        tool == .elements && topElement(at: InkPoint(point.x, point.y)) != nil
+        if tool == .laser { return true }
+        return tool == .elements && topElement(at: InkPoint(point.x, point.y)) != nil
+    }
+
+    /// Neues Bild in der Mitte der Seite, gleich ausgewählt.
+    func addImage(id: UUID, aspect: Double, width: Double) {
+        deselectElement()
+        let shown = min(width, Double(bounds.width) * 0.8)
+        let element = PageElement(
+            kind: .image, x: Double(bounds.midX), y: Double(bounds.midY),
+            width: shown, imageID: id, aspect: aspect)
+        document.checkpoint()
+        document.mutateElements { $0.append(element) }
+        selectElement(element.id)
+        onChange?(document)
+    }
+
+    /// Neue Haftnotiz in der Mitte der Seite, gleich zum Schreiben bereit.
+    func addNote() {
+        deselectElement()
+        let element = PageElement(
+            kind: .note, x: Double(bounds.midX), y: Double(bounds.midY),
+            width: 190, font: "sf-rounded", size: 17)
+        document.checkpoint()
+        document.mutateElements { $0.append(element) }
+        selectElement(element.id)
+        isNewElement = true
+        onChange?(document)
+        elementOverlay?.beginEditing()
     }
 
     /// Neuer Sticker in der Mitte der Seite, gleich ausgewählt.
@@ -401,6 +454,35 @@ final class InkCanvasView: UIView {
         }
     }
 
+    // MARK: Laser
+
+    private func addLaserPoints(_ touches: [UITouch]) {
+        let now = CACurrentMediaTime()
+        laserTrail += touches.map { (point: $0.preciseLocation(in: self), time: now) }
+        laserLayer.lineWidth = 3.5 / zoomHint
+        if laserLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(laserTick))
+            link.add(to: .main, forMode: .common)
+            laserLink = link
+        }
+        laserTick()
+    }
+
+    @objc private func laserTick() {
+        let oldest = CACurrentMediaTime() - 0.9
+        laserTrail.removeAll { $0.time < oldest }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let path = CGMutablePath()
+        path.addLines(between: laserTrail.map(\.point))
+        laserLayer.path = laserTrail.isEmpty ? nil : path
+        CATransaction.commit()
+        if laserTrail.isEmpty {
+            laserLink?.invalidate()
+            laserLink = nil
+        }
+    }
+
     // MARK: Lineal
 
     private func updateRulerView() {
@@ -449,7 +531,9 @@ final class InkCanvasView: UIView {
         }
         // Das ausgewählte Element zeichnet sein Rahmen selbst.
         for element in document.elements where element.id != selectedElementID {
-            ElementStyle.draw(element, in: ctx)
+            if ElementStyle.outerRect(of: element).intersects(rect) {
+                ElementStyle.draw(element, in: ctx)
+            }
         }
     }
 
@@ -464,7 +548,7 @@ final class InkCanvasView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard activeTouch == nil,
-              let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette || tool == .elements })
+              let touch = touches.first(where: { $0.type == .pencil || allowsFingerDrawing || tool == .pipette || tool == .elements || tool == .laser })
         else { return }
         activeTouch = touch
         startTime = touch.timestamp
@@ -491,6 +575,8 @@ final class InkCanvasView: UIView {
                 isDraggingElement = true
                 elementOverlay?.startDrag(touch, edits: false)
             }
+        case .laser:
+            addLaserPoints([touch])
         case .pipette:
             break
         }
@@ -518,6 +604,8 @@ final class InkCanvasView: UIView {
             showEraser(at: last)
         case .elements:
             if isDraggingElement { elementOverlay?.continueDrag(touch) }
+        case .laser:
+            addLaserPoints(coalesced)
         case .pipette:
             break
         }
@@ -545,6 +633,8 @@ final class InkCanvasView: UIView {
             } else {
                 tappedWithElementTool(at: location(of: touch))
             }
+        case .laser:
+            break // Die Spur verblasst von selbst.
         }
         holdTimer?.invalidate()
         activeTouch = nil

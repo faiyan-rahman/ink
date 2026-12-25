@@ -1,10 +1,10 @@
 import Foundation
 
-/// Etwas, das frei auf einer Seite liegt: eine Textblase oder ein Sticker.
-/// Sticker sind Emoji und werden deshalb wie Text gezeichnet.
+/// Etwas, das frei auf einer Seite liegt: Textblase, Haftnotiz, Emoji-Sticker oder
+/// Bild. Auch eigene Sticker sind Bilder, nur eben ausgeschnitten.
 public struct PageElement: Identifiable, Hashable, Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case text, sticker
+        case text, sticker, image, note
     }
 
     public var id: UUID
@@ -25,6 +25,13 @@ public struct PageElement: Identifiable, Hashable, Codable, Sendable {
     public var color: InkColor
     /// Farbe der Blase. `nil` = nur Text, ohne Blase.
     public var background: InkColor?
+    /// Nur bei Bildern: welches Bild (siehe `ImageAssetStore`).
+    public var imageID: UUID?
+    /// Nur bei Bildern: Höhe ÷ Breite.
+    public var aspect: Double?
+
+    /// Enthält Text, den man schreiben kann.
+    public var isText: Bool { kind == .text || kind == .note }
 
     public static let maxWeight = 5
     public static let minTextWidth = 60.0
@@ -42,7 +49,9 @@ public struct PageElement: Identifiable, Hashable, Codable, Sendable {
         size: Double = 18,
         weight: Int = 1,
         color: InkColor = .ink,
-        background: InkColor? = nil
+        background: InkColor? = nil,
+        imageID: UUID? = nil,
+        aspect: Double? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -56,6 +65,8 @@ public struct PageElement: Identifiable, Hashable, Codable, Sendable {
         self.weight = weight
         self.color = color
         self.background = background
+        self.imageID = imageID
+        self.aspect = aspect
     }
 
     /// Schrift, Größe, Stärke und Farben von `style` übernehmen.

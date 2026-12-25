@@ -43,6 +43,8 @@ final class LibraryModel {
     /// das neue Notizbuch, bevor das alte ganz weg ist – das alte darf es nicht löschen.
     @ObservationIgnored var pageFileObserver: UUID?
     private(set) var tabs = OpenTabs()
+    /// Die eigenen, ausgeschnittenen Sticker.
+    private(set) var stickers: [StickerLibrary.Item] = []
 
     let userID: UUID
 
@@ -53,6 +55,7 @@ final class LibraryModel {
     private let pageStore: FileSyncStore<Page>
     private let pageEngine: SyncEngine<Page>
     private let backup: PageBackup
+    private let images: ImageAssetStore
     @ObservationIgnored private var backupDelay: Task<Void, Never>?
     @ObservationIgnored private var pagesLoaded = false
     @ObservationIgnored private var waitingForPages: Set<UUID> = []
@@ -74,6 +77,11 @@ final class LibraryModel {
         backup = PageBackup(
             blobs: SupabaseBlobStore(backend: backend),
             manifestURL: directory.appending(path: "page-backup.json"))
+        images = ImageAssetStore(
+            blobs: SupabaseBlobStore(backend: backend),
+            ownerID: userID,
+            directory: directory.appending(path: "images"))
+        PageImages.shared.store = images
         if let data = UserDefaults.standard.data(forKey: Self.tabsKey(userID)),
            let stored = try? JSONDecoder().decode(OpenTabs.self, from: data) {
             tabs = stored
@@ -86,6 +94,7 @@ final class LibraryModel {
     /// Lokalen Stand anzeigen, dann einmal synchronisieren.
     func start() async {
         guard observers.isEmpty else { return }
+        stickers = await images.stickers
         observers.append(Task { [weak self, folderStore] in
             for await entries in folderStore.observe() {
                 self?.apply(folders: entries.map(\.record))
@@ -116,6 +125,41 @@ final class LibraryModel {
             try? await Task.sleep(for: .seconds(20))
             guard !Task.isCancelled else { return }
             self?.syncNow()
+        }
+    }
+
+    // MARK: Bilder und eigene Sticker
+
+    /// Bild auf dem Gerät ablegen. Der nächste Abgleich sichert es.
+    func addImage(_ data: Data) async -> UUID? {
+        do {
+            let id = try await images.add(data)
+            pageSaved()
+            return id
+        } catch {
+            lastBackupError = "Bild speichern: \(error)"
+            return nil
+        }
+    }
+
+    /// Ausgeschnittenes Bild als eigenen Sticker merken.
+    func saveSticker(_ data: Data) async -> StickerLibrary.Item? {
+        guard let id = await addImage(data), let image = PageImages.shared.image(id), image.size.width > 0 else { return nil }
+        let item = StickerLibrary.Item(id: id, aspect: Double(image.size.height / image.size.width))
+        do {
+            try await images.addSticker(item)
+        } catch {
+            lastBackupError = "Sticker speichern: \(error)"
+        }
+        stickers = await images.stickers
+        return item
+    }
+
+    func removeSticker(_ id: UUID) {
+        Task {
+            try? await images.removeSticker(id)
+            stickers = await images.stickers
+            pageSaved()
         }
     }
 
@@ -385,10 +429,21 @@ final class LibraryModel {
         for pageID in report.changedOnDevice {
             onPageFileChanged?(pageID)
         }
+        // Bilder gehören zur Sicherung: Ohne sie wäre eine wiederhergestellte Seite unvollständig.
+        let imageReport = await images.uploadPending()
+        var libraryError: String?
+        do {
+            try await images.syncLibrary()
+        } catch {
+            libraryError = String(describing: error)
+        }
+        stickers = await images.stickers
+        PageImages.shared.retryMissing()
+
         backupSafePages = report.safeCount
-        backupWaitingPages = report.failures.count
-        lastBackupError = report.failures.values.first
-        if report.failures.isEmpty { lastBackupDate = Date() }
+        backupWaitingPages = report.failures.count + imageReport.failures.count
+        lastBackupError = report.failures.values.first ?? imageReport.failures.values.first ?? libraryError
+        if backupWaitingPages == 0, libraryError == nil { lastBackupDate = Date() }
     }
 
     /// Notizbücher aus der Zeit vor den Seiten: Ihre Striche liegen in einer

@@ -1,4 +1,5 @@
 import InkCore
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -99,6 +100,22 @@ final class InkEditorModel {
         tool = .elements
         applyToolsToAll()
         currentCanvas?.addSticker(sticker)
+    }
+
+    func addImage(id: UUID, aspect: Double, width: Double) {
+        tool = .elements
+        applyToolsToAll()
+        currentCanvas?.addImage(id: id, aspect: aspect, width: width)
+    }
+
+    func addNote() {
+        tool = .elements
+        applyToolsToAll()
+        currentCanvas?.addNote()
+    }
+
+    func selectLaser() {
+        tool = .laser
     }
 
     func updateSelectedElement(_ change: (inout PageElement) -> Void) {
@@ -586,7 +603,7 @@ struct NotebookEditorView: View {
         ZStack(alignment: .bottom) {
             NotebookPagerRepresentable(editor: editor, pages: infos, jumpTo: $jumpTo)
                 .ignoresSafeArea(edges: .bottom)
-            ToolDock(editor: editor)
+            ToolDock(editor: editor, model: model)
         }
         .overlay(alignment: .top) {
             EditorTopBar(
@@ -699,7 +716,13 @@ enum ToolbarDock: String {
 /// wird sie wieder waagerecht. Sie bleibt immer ganz im Bild, auch mit Tastatur.
 struct ToolDock: View {
     let editor: InkEditorModel
+    let model: LibraryModel
 
+    @State private var showPhotos = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var photoPurpose = PhotoPurpose.page
+    @State private var cutout: CutoutSource?
+    @State private var importFailed = false
     @State private var toolbarSize = CGSize.zero
     @State private var barsSize = CGSize.zero
     /// Waagerechte Breite, gemerkt für den Moment des Abdockens.
@@ -729,6 +752,16 @@ struct ToolDock: View {
 
                 InkToolbar(
                     editor: editor,
+                    model: model,
+                    popoverEdge: popoverEdge(toolbar: position, in: size),
+                    onPhoto: { purpose in
+                        photoPurpose = purpose
+                        // Erst muss das Auswahlfenster zu sein, sonst öffnet sich nichts.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(350))
+                            showPhotos = true
+                        }
+                    },
                     onDrag: { value in
                         drag(value, location: CGPoint(x: value.location.x - origin.x, y: value.location.y - origin.y), in: size)
                     },
@@ -750,6 +783,61 @@ struct ToolDock: View {
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.hasSelection)
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: editor.selectedElement?.id)
         }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            photoItem = nil
+            Task { await load(item) }
+        }
+        .sheet(item: $cutout) { source in
+            StickerCutoutSheet(source: source) { data in
+                Task {
+                    if let item = await model.saveSticker(data) {
+                        editor.addImage(id: item.id, aspect: item.aspect, width: 170)
+                    } else {
+                        importFailed = true
+                    }
+                }
+            }
+        }
+        .alert("Das Bild konnte nicht geladen werden.", isPresented: $importFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func load(_ item: PhotosPickerItem) async {
+        guard let raw = try? await item.loadTransferable(type: Data.self) else {
+            importFailed = true
+            return
+        }
+        switch photoPurpose {
+        case .page:
+            let prepared = await Task.detached(priority: .userInitiated) { ImageCutout.preparedPhoto(raw) }.value
+            if let prepared, let id = await model.addImage(prepared.data) {
+                editor.addImage(id: id, aspect: prepared.aspect, width: 320)
+            } else {
+                importFailed = true
+            }
+        case .sticker:
+            let prepared = await Task.detached(priority: .userInitiated) { ImageCutout.preparedSticker(raw) }.value
+            if let prepared {
+                cutout = CutoutSource(data: prepared)
+            } else {
+                importFailed = true
+            }
+        }
+    }
+
+    /// Auf welcher Seite der Pfeil des Auswahlfensters sitzt. Das Fenster selbst
+    /// öffnet sich zur anderen Seite, also dorthin, wo Platz ist.
+    private func popoverEdge(toolbar: CGSize, in size: CGSize) -> Edge {
+        switch editor.toolbarDock {
+        case .left: .leading
+        case .right: .trailing
+        case .free:
+            // `toolbar.height` ist negativ: Abstand vom unteren Rand.
+            size.height + toolbar.height - toolbarSize.height / 2 < size.height / 2 ? .top : .bottom
+        }
     }
 
     @ViewBuilder
@@ -768,6 +856,9 @@ struct ToolDock: View {
             }
             if editor.tool == .elements, editor.selectedElement == nil {
                 hint("Tippe auf die Seite, um zu schreiben · Text und Sticker direkt ziehen", systemImage: "textformat")
+            }
+            if editor.tool == .laser {
+                hint("Laser: zeigen, ohne zu schreiben. Zum Blättern ein anderes Werkzeug wählen.", systemImage: "wand.and.rays")
             }
         }
     }
@@ -863,6 +954,9 @@ struct ToolDock: View {
 /// Stift und Radierer nebeneinander. Nochmals antippen öffnet die Einstellungen.
 struct InkToolbar: View {
     let editor: InkEditorModel
+    let model: LibraryModel
+    let popoverEdge: Edge
+    let onPhoto: (PhotoPurpose) -> Void
     let onDrag: (DragGesture.Value) -> Void
     let onDragEnd: () -> Void
     let onReset: () -> Void
@@ -872,14 +966,6 @@ struct InkToolbar: View {
     @State private var showStickers = false
 
     private var isVertical: Bool { editor.toolbarDock != .free }
-
-    private var popoverEdge: Edge {
-        switch editor.toolbarDock {
-        case .free: .top
-        case .left: .trailing
-        case .right: .leading
-        }
-    }
 
     var body: some View {
         let layout = isVertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
@@ -917,23 +1003,44 @@ struct InkToolbar: View {
                     .font(.system(size: 19, weight: .medium))
             }
 
-            toolButton("Sticker", selected: false) {
+            toolButton("Einfügen", selected: false) {
                 showStickers = true
             } label: {
                 Image(systemName: "face.smiling")
                     .font(.system(size: 21))
             }
             .popover(isPresented: $showStickers, arrowEdge: popoverEdge) {
-                StickerPicker { sticker in
-                    showStickers = false
-                    editor.addSticker(sticker)
-                }
+                InsertPicker(
+                    model: model,
+                    onPhoto: { purpose in
+                        showStickers = false
+                        onPhoto(purpose)
+                    },
+                    onNote: {
+                        showStickers = false
+                        editor.addNote()
+                    },
+                    onEmoji: { sticker in
+                        showStickers = false
+                        editor.addSticker(sticker)
+                    },
+                    onOwnSticker: { item in
+                        showStickers = false
+                        editor.addImage(id: item.id, aspect: item.aspect, width: 170)
+                    })
             }
 
             toolButton("Lineal", selected: editor.ruler != nil) {
                 editor.toggleRuler()
             } label: {
                 Image(systemName: "ruler")
+                    .font(.system(size: 19, weight: .medium))
+            }
+
+            toolButton("Laser", selected: editor.tool == .laser) {
+                editor.selectLaser()
+            } label: {
+                Image(systemName: "wand.and.rays")
                     .font(.system(size: 19, weight: .medium))
             }
 

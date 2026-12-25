@@ -65,8 +65,15 @@ enum ElementStyle {
         UIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
     }
 
+    static let noteColor = InkColor(rgba: 0xFFF1A8FF)
+
     static func padding(for element: PageElement) -> CGFloat {
-        element.kind == .sticker ? 2 : 10
+        switch element.kind {
+        case .sticker: 2
+        case .text: 10
+        case .note: 14
+        case .image: 0
+        }
     }
 
     private static func attributes(for element: PageElement) -> [NSAttributedString.Key: Any] {
@@ -75,6 +82,9 @@ enum ElementStyle {
 
     /// Größe des Kastens auf der Seite.
     static func size(of element: PageElement) -> CGSize {
+        if element.kind == .image {
+            return CGSize(width: element.width, height: element.width * (element.aspect ?? 1))
+        }
         let pad = padding(for: element)
         let available = element.kind == .sticker
             ? CGFloat.greatestFiniteMagnitude
@@ -85,7 +95,8 @@ enum ElementStyle {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attributes(for: element),
             context: nil)
-        let height = ceil(measured.height) + 2 * pad
+        var height = ceil(measured.height) + 2 * pad
+        if element.kind == .note { height = max(height, CGFloat(element.width) * 0.85) } // fast quadratisch
         let width = element.kind == .sticker ? ceil(measured.width) + 2 * pad : CGFloat(element.width)
         return CGSize(width: width, height: height)
     }
@@ -101,9 +112,34 @@ enum ElementStyle {
         ctx.restoreGState()
     }
 
-    /// Blase und Text in einem ungedrehten Rechteck.
+    /// Fläche, die das Element höchstens bedeckt (auch gedreht).
+    static func outerRect(of element: PageElement) -> CGRect {
+        let box = size(of: element)
+        let radius = Double(hypot(box.width, box.height)) / 2
+        return CGRect(x: element.x - radius, y: element.y - radius, width: 2 * radius, height: 2 * radius)
+    }
+
+    /// Blase und Text (oder das Bild) in einem ungedrehten Rechteck.
     static func drawContent(_ element: PageElement, in box: CGRect, ctx: CGContext, includeText: Bool) {
-        if let background = element.background {
+        if element.kind == .image {
+            if let id = element.imageID, let image = PageImages.shared.image(id) {
+                image.draw(in: box)
+            } else {
+                // Kommt gleich aus der Cloud.
+                ctx.setFillColor(UIColor.secondarySystemFill.cgColor)
+                ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: 10).cgPath)
+                ctx.fillPath()
+            }
+            return
+        }
+        if element.kind == .note {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 8, color: UIColor.black.withAlphaComponent(0.22).cgColor)
+            ctx.setFillColor(uiColor(element.background ?? noteColor).cgColor)
+            ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: 5).cgPath)
+            ctx.fillPath()
+            ctx.restoreGState()
+        } else if let background = element.background {
             ctx.setFillColor(uiColor(background).cgColor)
             ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: 14).cgPath)
             ctx.fillPath()
@@ -219,7 +255,7 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
     }
 
     func beginEditing() {
-        guard element.kind == .text, textView == nil else { return }
+        guard element.isText, textView == nil else { return }
         onBeginChange?()
         let view = UITextView()
         view.delegate = self
@@ -398,9 +434,13 @@ final class PageElementOverlay: UIView, UITextViewDelegate {
     }
 }
 
-/// Die Sticker-Auswahl.
-struct StickerPicker: View {
-    let onPick: (String) -> Void
+/// Alles, was man auf die Seite legen kann: Foto, Haftnotiz, Sticker.
+struct InsertPicker: View {
+    let model: LibraryModel
+    let onPhoto: (PhotoPurpose) -> Void
+    let onNote: () -> Void
+    let onEmoji: (String) -> Void
+    let onOwnSticker: (StickerLibrary.Item) -> Void
 
     private static let groups: [(title: String, stickers: [String])] = [
         ("WELTRAUM", ["🪐", "🚀", "🌙", "⭐️", "🌟", "✨", "☄️", "🌍", "🛰️", "👽", "👩‍🚀", "🌌"]),
@@ -409,15 +449,60 @@ struct StickerPicker: View {
         ("STIMMUNG", ["😀", "😂", "🥲", "😍", "😴", "🤯", "😎", "🥳", "👍", "👏", "💙", "🎉"]),
     ]
 
+    private var grid: [GridItem] {
+        Array(repeating: GridItem(.fixed(46), spacing: 4), count: 6)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    action("Foto", systemImage: "photo") { onPhoto(.page) }
+                    action("Haftnotiz", systemImage: "note.text", perform: onNote)
+                }
+
+                SectionTitle(text: "MEINE STICKER")
+                LazyVGrid(columns: grid, spacing: 4) {
+                    Button {
+                        onPhoto(.sticker)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(width: 46, height: 46)
+                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("Eigener Sticker aus einem Foto")
+
+                    ForEach(model.stickers) { item in
+                        Button {
+                            onOwnSticker(item)
+                        } label: {
+                            Group {
+                                if let image = PageImages.shared.image(item.id) {
+                                    Image(uiImage: image).resizable().scaledToFit()
+                                } else {
+                                    ProgressView()
+                                }
+                            }
+                            .frame(width: 42, height: 42)
+                            .frame(width: 46, height: 46)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .contextMenu {
+                            Button("Aus meinen Stickern entfernen", systemImage: "trash", role: .destructive) {
+                                model.removeSticker(item.id)
+                            }
+                        }
+                    }
+                }
+
                 ForEach(Self.groups, id: \.title) { group in
                     SectionTitle(text: group.title)
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(46), spacing: 4), count: 6), spacing: 4) {
+                    LazyVGrid(columns: grid, spacing: 4) {
                         ForEach(group.stickers, id: \.self) { sticker in
                             Button {
-                                onPick(sticker)
+                                onEmoji(sticker)
                             } label: {
                                 Text(sticker)
                                     .font(.system(size: 30))
@@ -431,7 +516,18 @@ struct StickerPicker: View {
             }
             .padding(18)
         }
-        .frame(width: 340, height: 420)
+        .frame(width: 340, height: 440)
+    }
+
+    private func action(_ title: String, systemImage: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -444,7 +540,7 @@ struct ElementBar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if element.kind == .text {
+            if element.isText {
                 fontMenu
                 weightMenu
                 colorButton
@@ -455,7 +551,7 @@ struct ElementBar: View {
                     .foregroundStyle(.secondary)
                 Slider(value: sizeBinding, in: sizeRange)
                     .frame(width: 120)
-                Text("\(Int(element.size.rounded()))")
+                Text("\(Int(shownSize.rounded()))")
                     .font(.footnote.monospacedDigit())
                     .frame(width: 30, alignment: .trailing)
             }
@@ -470,13 +566,29 @@ struct ElementBar: View {
     }
 
     private var sizeRange: ClosedRange<Double> {
-        element.kind == .sticker ? 16...300 : 10...96
+        switch element.kind {
+        case .sticker: 16...300
+        case .image: 40...1000
+        case .text, .note: 10...96
+        }
+    }
+
+    private var shownSize: Double {
+        element.kind == .image ? element.width : element.size
     }
 
     private var sizeBinding: Binding<Double> {
         Binding(
-            get: { min(sizeRange.upperBound, max(sizeRange.lowerBound, element.size)) },
-            set: { value in editor.updateSelectedElement { $0.size = value } })
+            get: { min(sizeRange.upperBound, max(sizeRange.lowerBound, shownSize)) },
+            set: { value in
+                editor.updateSelectedElement { changed in
+                    if changed.kind == .image {
+                        changed.width = value
+                    } else {
+                        changed.size = value
+                    }
+                }
+            })
     }
 
     private var fontMenu: some View {
@@ -555,7 +667,7 @@ struct ElementBar: View {
 
     private var bubbleMenu: some View {
         Menu {
-            Button("Keine Blase") {
+            Button(element.kind == .note ? "Standard" : "Keine Blase") {
                 editor.updateSelectedElement { $0.background = nil }
             }
             ForEach(ElementStyle.bubbleColors, id: \.name) { bubble in
