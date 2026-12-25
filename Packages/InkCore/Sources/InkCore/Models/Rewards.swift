@@ -1,6 +1,34 @@
 import Foundation
 
-/// Eigene Sammelkarte oder Figur: einmal hochgeladen, durch Lernen freigeschaltet.
+/// Wie selten eine Karte ist. Die Stufe vergibt man selbst beim Hochladen.
+public enum CardRarity: String, Codable, CaseIterable, Comparable, Sendable {
+    case common, rare, epic, legendary
+
+    /// Wie oft diese Stufe in hundert gezogenen Karten vorkommt.
+    public var weight: Int {
+        switch self {
+        case .common: 62
+        case .rare: 26
+        case .epic: 10
+        case .legendary: 2
+        }
+    }
+
+    public var name: String {
+        switch self {
+        case .common: "Gewöhnlich"
+        case .rare: "Selten"
+        case .epic: "Episch"
+        case .legendary: "Legendär"
+        }
+    }
+
+    private var rank: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+
+    public static func < (a: CardRarity, b: CardRarity) -> Bool { a.rank < b.rank }
+}
+
+/// Eigene Sammelkarte oder Figur: einmal hochgeladen, dann aus Päckchen gezogen.
 public struct Collectible: SyncableRecord {
     public static let tableName = "collectibles"
 
@@ -13,19 +41,45 @@ public struct Collectible: SyncableRecord {
     public var kind: Kind
     public var title: String
     public var imageID: UUID
+    /// Aus der Zeit vor den Päckchen: Dieses Stück besitzt man schon.
     public var unlockedAt: Date?
+    /// Optional, weil früher gespeicherte Stücke das Feld noch nicht haben.
+    private var rarityValue: CardRarity?
+    private var numberValue: Int?
     public let createdAt: Date
     public var updatedAt: Date
     public var clientUpdatedAt: Date
     public var version: Int64
     public var deletedAt: Date?
 
-    public init(id: UUID = UUID(), ownerID: UUID, kind: Kind, title: String, imageID: UUID, now: Date = Date()) {
+    public var rarity: CardRarity {
+        get { rarityValue ?? .common }
+        set { rarityValue = newValue }
+    }
+
+    /// Nummer in der Sammlung.
+    public var number: Int {
+        get { numberValue ?? 0 }
+        set { numberValue = newValue }
+    }
+
+    public init(
+        id: UUID = UUID(),
+        ownerID: UUID,
+        kind: Kind,
+        title: String,
+        imageID: UUID,
+        rarity: CardRarity = .common,
+        number: Int = 0,
+        now: Date = Date()
+    ) {
         self.id = id
         self.ownerID = ownerID
         self.kind = kind
         self.title = title
         self.imageID = imageID
+        rarityValue = rarity
+        numberValue = number
         unlockedAt = nil
         createdAt = now
         updatedAt = now
@@ -34,14 +88,14 @@ public struct Collectible: SyncableRecord {
         deletedAt = nil
     }
 
-    public var isUnlocked: Bool { unlockedAt != nil }
-
     enum CodingKeys: String, CodingKey {
         case id
         case ownerID = "owner_id"
         case kind, title
         case imageID = "image_id"
         case unlockedAt = "unlocked_at"
+        case rarityValue = "rarity"
+        case numberValue = "number"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case clientUpdatedAt = "client_updated_at"
@@ -57,6 +111,8 @@ public struct Collectible: SyncableRecord {
         try c.encode(title, forKey: .title)
         try c.encode(imageID, forKey: .imageID)
         try c.encode(unlockedAt, forKey: .unlockedAt)
+        try c.encode(rarity, forKey: .rarityValue)
+        try c.encode(number, forKey: .numberValue)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(clientUpdatedAt, forKey: .clientUpdatedAt)
@@ -258,18 +314,128 @@ extension StudyDay {
     }
 }
 
-/// Welche Sammelstücke als Nächstes frei werden.
-public enum CollectibleUnlocks {
-    /// Pro verdienter Lernwoche eines. Die Wahl ist auf jedem Gerät gleich, wirkt aber
-    /// zufällig: So schalten zwei Geräte nie verschiedene Stücke frei.
-    public static func next(items: [Collectible], earnedWeeks: Int) -> [UUID] {
-        let unlocked = items.filter(\.isUnlocked).count
-        let missing = max(0, earnedWeeks - unlocked)
-        guard missing > 0 else { return [] }
-        return Array(items.filter { !$0.isUnlocked }
-            .sorted { $0.id.lowercasedString < $1.id.lowercasedString }
-            .prefix(missing)
-            .map(\.id))
+/// Eine gezogene Karte. Dieselbe Karte kann viele solcher Zeilen haben.
+public struct CardDraw: SyncableRecord {
+    public static let tableName = "card_draws"
+
+    public let id: UUID
+    public let ownerID: UUID
+    public var collectibleID: UUID
+    public var packNumber: Int
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var clientUpdatedAt: Date
+    public var version: Int64
+    public var deletedAt: Date?
+
+    public init(ownerID: UUID, collectibleID: UUID, packNumber: Int, slot: Int, now: Date = Date()) {
+        id = Self.id(ownerID: ownerID, packNumber: packNumber, slot: slot)
+        self.ownerID = ownerID
+        self.collectibleID = collectibleID
+        self.packNumber = packNumber
+        createdAt = now
+        updatedAt = now
+        clientUpdatedAt = now
+        version = 0
+        deletedAt = nil
+    }
+
+    /// Öffnen zwei Geräte dasselbe Päckchen, entsteht jede Karte trotzdem nur einmal.
+    public static func id(ownerID: UUID, packNumber: Int, slot: Int) -> UUID {
+        HabitCheck.id(habitID: ownerID, day: String(packNumber * 10 + slot + 1))
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ownerID = "owner_id"
+        case collectibleID = "collectible_id"
+        case packNumber = "pack_number"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case clientUpdatedAt = "client_updated_at"
+        case version
+        case deletedAt = "deleted_at"
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(ownerID, forKey: .ownerID)
+        try c.encode(collectibleID, forKey: .collectibleID)
+        try c.encode(packNumber, forKey: .packNumber)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(clientUpdatedAt, forKey: .clientUpdatedAt)
+        try c.encode(version, forKey: .version)
+        try c.encode(deletedAt, forKey: .deletedAt)
+    }
+}
+
+/// Kartenpäckchen: wann man eines bekommt und was darin liegt.
+public enum CardPacks {
+    public static let cardsPerPack = 3
+    /// Ein Geschenk zum Start, damit man gleich sieht, wie es sich anfühlt.
+    public static let starterPacks = 1
+
+    public static func earned(studyWeeks: Int) -> Int {
+        starterPacks + studyWeeks
+    }
+
+    /// Das nächste noch ungeöffnete Päckchen.
+    public static func nextPack(earned: Int, opened: Set<Int>) -> Int? {
+        (0..<max(0, earned)).first { !opened.contains($0) }
+    }
+
+    public static func available(earned: Int, opened: Set<Int>) -> Int {
+        (0..<max(0, earned)).filter { !opened.contains($0) }.count
+    }
+
+    /// Zufällig, aber fest für jede Päckchen-Nummer: Neu öffnen ändert nichts.
+    /// Dieselbe Karte kann mehrmals vorkommen. Die letzte Karte ist mindestens selten,
+    /// falls es solche gibt, damit jedes Päckchen etwas Besonderes hat.
+    public static func draw(packNumber: Int, from items: [Collectible]) -> [Collectible] {
+        guard !items.isEmpty else { return [] }
+        var random = SplitMix(seed: UInt64(truncatingIfNeeded: packNumber) &* 0x9E37_79B9 &+ 0x5EED)
+        let ordered = items.sorted { $0.id.lowercasedString < $1.id.lowercasedString }
+        return (0..<cardsPerPack).map { slot in
+            let minimum: CardRarity = slot == cardsPerPack - 1 ? .rare : .common
+            return drawOne(from: ordered, minimum: minimum, random: &random)
+        }
+    }
+
+    private static func drawOne(from items: [Collectible], minimum: CardRarity, random: inout SplitMix) -> Collectible {
+        var rarities = Set(items.map(\.rarity)).filter { $0 >= minimum }
+        if rarities.isEmpty { rarities = Set(items.map(\.rarity)) }
+        let ordered = CardRarity.allCases.filter { rarities.contains($0) }
+        var roll = random.next(below: ordered.reduce(0) { $0 + $1.weight })
+        var chosen = ordered[0]
+        for rarity in ordered {
+            if roll < rarity.weight {
+                chosen = rarity
+                break
+            }
+            roll -= rarity.weight
+        }
+        let pool = items.filter { $0.rarity == chosen }
+        return pool[random.next(below: pool.count)]
+    }
+
+    /// Kleiner, gleichmäßiger Zufallsgenerator: überall dasselbe Ergebnis.
+    private struct SplitMix {
+        var state: UInt64
+
+        init(seed: UInt64) {
+            state = seed
+        }
+
+        mutating func next(below bound: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z ^= z >> 31
+            return Int(z % UInt64(max(1, bound)))
+        }
     }
 }
 

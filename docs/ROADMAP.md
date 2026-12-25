@@ -10,7 +10,7 @@ Stand: 25.12.2026. Reihenfolge nach Wirkung: erst Datensicherheit und Fundament,
 | **D · Premium-Optik** | 3D-Notizbücher, 20+ Cover (eigenes Foto), Lieblingsplaneten, eigene Planeten, Haptik, Übergänge | gebaut, Test auf dem iPad offen |
 | **E · PDFs & Dokumente** | PDF-Bereich neben Notizbüchern, auf PDFs schreiben, Seite an Seite, Word → PDF (PDF → Word: externer Dienst, später) | gebaut, Test auf dem iPad offen |
 | **F · Lernwerkzeuge** | Lernkarten mit Zeichenfenster, Lasso → Karte, Gewohnheiten als Jahresbild, Tagesaufgaben, Lernplaner, Erinnerungen (lokal), Wissenskarte | gebaut, Test offen |
-| **F+ · Belohnungen** | Vitrine mit Artefakten, eigene Sammelkarten und Figuren, Lernwochen · Wettbewerb mit Freunden (braucht TestFlight, Phase J) | Vitrine gebaut, Freunde offen |
+| **F+ · Belohnungen** | Kartenpäckchen mit Seltenheiten und Doppelten, Album, Vitrine mit Figuren und Artefakten, Lernwochen · Wettbewerb mit Freunden (braucht TestFlight, Phase J) | Päckchen gebaut, Freunde offen |
 | **G · Unendliches Whiteboard** | endlose Fläche, Übersichtskarte, gekachelte Darstellung | |
 | **H · Gemeinsam lernen** | Teilen, live zusammen schreiben, Cursor der anderen | |
 | **I · Integrationen** | Apple Kalender/Erinnerungen, Google Kalender, automatische Tagesplanung + Benachrichtigungen, Spotify (später) | |

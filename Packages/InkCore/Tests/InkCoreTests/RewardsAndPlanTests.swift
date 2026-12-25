@@ -44,20 +44,77 @@ struct RewardTests {
         #expect(StudyDay.longestStreak(checked: ["2027-01-31", "2027-02-01"], calendar: calendar) == 2)
     }
 
-    private func item(unlocked: Bool = false) -> Collectible {
-        var item = Collectible(ownerID: Fixture.userA, kind: .card, title: "Fjord", imageID: UUID(), now: Fixture.t0)
-        if unlocked { item.unlockedAt = Fixture.t0 }
-        return item
+    private func item(_ rarity: CardRarity = .common) -> Collectible {
+        Collectible(ownerID: Fixture.userA, kind: .card, title: "Fjord", imageID: UUID(), rarity: rarity, number: 1, now: Fixture.t0)
     }
 
-    @Test("Pro Lernwoche wird ein Stück frei, auf allen Geräten dasselbe")
-    func unlocks() {
-        let items = [item(unlocked: true), item(), item(), item()]
-        #expect(CollectibleUnlocks.next(items: items, earnedWeeks: 1).isEmpty)
-        let next = CollectibleUnlocks.next(items: items, earnedWeeks: 3)
-        #expect(next.count == 2)
-        #expect(next == CollectibleUnlocks.next(items: items.reversed(), earnedWeeks: 3))
-        #expect(CollectibleUnlocks.next(items: items, earnedWeeks: 99).count == 3)
+    @Test("Jede Lernwoche bringt ein Päckchen, eines gibt es zum Start")
+    func packCounting() {
+        #expect(CardPacks.earned(studyWeeks: 0) == 1)
+        #expect(CardPacks.earned(studyWeeks: 4) == 5)
+        #expect(CardPacks.nextPack(earned: 3, opened: [0, 2]) == 1)
+        #expect(CardPacks.nextPack(earned: 2, opened: [0, 1]) == nil)
+        #expect(CardPacks.available(earned: 5, opened: [0, 3]) == 3)
+    }
+
+    @Test("Ein Päckchen hat drei Karten und ändert sich nicht beim neu Öffnen")
+    func packIsFixed() {
+        let items = (0..<20).map { _ in item() }
+        let first = CardPacks.draw(packNumber: 7, from: items)
+        #expect(first.count == CardPacks.cardsPerPack)
+        #expect(first.map(\.id) == CardPacks.draw(packNumber: 7, from: items.reversed()).map(\.id))
+    }
+
+    @Test("Dieselbe Karte kann man mehrmals ziehen")
+    func duplicates() {
+        let items = (0..<5).map { _ in item() }
+        let drawn = (0..<100).flatMap { CardPacks.draw(packNumber: $0, from: items) }.map(\.id)
+        #expect(Set(drawn).count < drawn.count)
+        #expect(Set(drawn).count == items.count) // und mit der Zeit jede
+    }
+
+    @Test("Legendäres ist viel seltener als Gewöhnliches")
+    func rarityOdds() {
+        let items = [item(.common), item(.common), item(.rare), item(.epic), item(.legendary)]
+        let drawn = (0..<3000).flatMap { CardPacks.draw(packNumber: $0, from: items) }
+        func count(_ rarity: CardRarity) -> Int { drawn.filter { $0.rarity == rarity }.count }
+        #expect(count(.legendary) > 0)
+        #expect(count(.legendary) < count(.epic))
+        #expect(count(.epic) < count(.rare))
+        #expect(count(.epic) < count(.common))
+    }
+
+    @Test("Die letzte Karte ist mindestens selten, wenn es solche gibt")
+    func guaranteedSlot() {
+        let items = [item(.common), item(.common), item(.rare)]
+        for pack in 0..<50 {
+            #expect(CardPacks.draw(packNumber: pack, from: items)[2].rarity >= .rare)
+        }
+    }
+
+    @Test("Nur gewöhnliche oder gar keine Karten: kein Absturz")
+    func edgeCases() {
+        #expect(CardPacks.draw(packNumber: 0, from: []).isEmpty)
+        #expect(CardPacks.draw(packNumber: 0, from: [item()]).count == 3)
+    }
+
+    @Test("Zwei Geräte, dasselbe Päckchen: dieselben IDs, keine doppelten Karten")
+    func drawIDs() {
+        let a = CardDraw.id(ownerID: Fixture.userA, packNumber: 3, slot: 1)
+        #expect(a == CardDraw.id(ownerID: Fixture.userA, packNumber: 3, slot: 1))
+        #expect(a != CardDraw.id(ownerID: Fixture.userA, packNumber: 3, slot: 2))
+        #expect(a != CardDraw.id(ownerID: Fixture.userA, packNumber: 4, slot: 1))
+    }
+
+    @Test("Stücke von vor den Päckchen bleiben lesbar")
+    func oldCollectible() throws {
+        let data = try JSONEncoder().encode(item(.epic))
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["rarity"] = nil
+        object["number"] = nil
+        let decoded = try JSONDecoder().decode(Collectible.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(decoded.rarity == .common)
+        #expect(decoded.number == 0)
     }
 
     @Test("Bild: Ecken durchsichtig, Mitte deckend, gleiche Werte gleiches Bild")
@@ -80,6 +137,8 @@ struct RewardTests {
         #expect(json["kind"] as? String == "card")
         #expect(json["image_id"] is String)
         #expect(json["unlocked_at"] is NSNull)
+        #expect(json["rarity"] as? String == "common")
+        #expect(json["number"] as? Int == 1)
         #expect(try Fixture.jsonObject(StudyDayRecord(ownerID: Fixture.userA, day: "2027-01-15", reviews: 3, now: Fixture.t0))["reviews"] as? Int == 3)
     }
 }

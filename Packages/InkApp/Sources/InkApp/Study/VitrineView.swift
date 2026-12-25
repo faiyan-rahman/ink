@@ -41,26 +41,26 @@ actor ArtifactImages {
 /// Was in der Vitrine stehen kann.
 enum ShelfEntry: Identifiable {
     case artifact(Artifact, earned: Bool)
-    case figure(Collectible)
+    case figure(Collectible, owned: Bool)
 
     var id: String {
         switch self {
         case .artifact(let artifact, _): "artifact-" + artifact.id
-        case .figure(let item): "figure-" + item.id.uuidString
+        case .figure(let item, _): "figure-" + item.id.uuidString
         }
     }
 
     var isUnlocked: Bool {
         switch self {
         case .artifact(_, let earned): earned
-        case .figure(let item): item.isUnlocked
+        case .figure(_, let owned): owned
         }
     }
 
     var title: String {
         switch self {
         case .artifact(let artifact, let earned): earned ? artifact.name : "Noch verborgen"
-        case .figure(let item): item.isUnlocked ? item.title : "Noch verborgen"
+        case .figure(let item, let owned): owned ? item.title : "Noch verborgen"
         }
     }
 }
@@ -73,6 +73,9 @@ struct VitrineView: View {
     @State private var inspected: ShelfEntry?
     @State private var inspectedCard: Collectible?
     @State private var showAdd = false
+    @State private var packCards: PackRequest?
+    @State private var editing: Collectible?
+    @State private var filter: CardRarity?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var study: StudyModel { model.study }
@@ -83,12 +86,14 @@ struct VitrineView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                header
-                shelves(title: "ARTEFAKTE", entries: artifactEntries)
+                packTile
+                albumSection
                 if !figures.isEmpty {
-                    shelves(title: "FIGUREN", entries: figures.map { ShelfEntry.figure($0) })
+                    shelves(
+                        title: "FIGUREN",
+                        entries: figures.map { ShelfEntry.figure($0, owned: study.copies(of: $0) > 0) })
                 }
-                cardsSection
+                shelves(title: "ARTEFAKTE", entries: artifactEntries)
             }
             .padding(.vertical, 20)
         }
@@ -101,15 +106,21 @@ struct VitrineView: View {
                 Button("Hinzufügen", systemImage: "plus") { showAdd = true }
             }
         }
-        .onAppear { study.unlockEarnedCollectibles() }
         .fullScreenCover(item: $inspected) { entry in
             ArtifactInspector(model: model, entry: entry)
         }
         .fullScreenCover(item: $inspectedCard) { card in
             CardInspector(model: model, card: card)
         }
+        .onAppear { study.assignMissingNumbers() }
+        .fullScreenCover(item: $packCards) { request in
+            PackOpeningView(cards: request.cards)
+        }
         .sheet(isPresented: $showAdd) {
             AddCollectibleSheet(model: model)
+        }
+        .sheet(item: $editing) { item in
+            EditCollectibleSheet(study: study, item: item)
         }
     }
 
@@ -121,39 +132,67 @@ struct VitrineView: View {
     }
 
     private var figures: [Collectible] { study.collectibles.filter { $0.kind == .figure } }
-    private var cards: [Collectible] { study.collectibles.filter { $0.kind == .card } }
 
-    // MARK: Fortschritt
+    // MARK: Päckchen
 
-    private var header: some View {
+    private var packTile: some View {
+        let available = study.availablePacks
         let thisWeek = StudyWeeks.daysThisWeek(days: study.learningDays)
-        let locked = study.collectibles.filter { !$0.isUnlocked }.count
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("DIESE WOCHE")
-                .font(.caption.weight(.semibold))
-                .tracking(1.4)
-                .foregroundStyle(.white.opacity(0.5))
-            HStack(spacing: 8) {
-                ForEach(0..<StudyWeeks.goal, id: \.self) { index in
-                    Capsule()
-                        .fill(index < thisWeek ? Color(hex: 0xFFD766) : Color.white.opacity(0.12))
-                        .frame(height: 5)
+        let canOpen = available > 0 && !study.collectibles.isEmpty
+        return HStack(spacing: 18) {
+            CardPackView(week: nil)
+                .frame(width: sizeClass == .compact ? 78 : 104)
+                .saturation(canOpen ? 1 : 0.35)
+                .opacity(canOpen ? 1 : 0.7)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(packTitle(available: available))
+                    .font(.system(.title3, design: .serif, weight: .semibold).italic())
+                    .foregroundStyle(.white)
+                if canOpen {
+                    Button {
+                        let cards = study.openNextPack()
+                        if !cards.isEmpty { packCards = PackRequest(cards: cards) }
+                    } label: {
+                        Label("Päckchen öffnen", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Esro.indigo)
+                } else if study.collectibles.isEmpty {
+                    Text("Lade zuerst Bilder hoch. Tippe dafür oben auf das Plus.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        ForEach(0..<StudyWeeks.goal, id: \.self) { index in
+                            Capsule()
+                                .fill(index < thisWeek ? Color(hex: 0xFFD766) : Color.white.opacity(0.12))
+                                .frame(height: 4)
+                        }
+                    }
+                    .frame(maxWidth: 190)
+                    Text(weekMessage(days: thisWeek))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
                 }
             }
-            Text(weekMessage(days: thisWeek, locked: locked))
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.75))
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
     }
 
-    private func weekMessage(days: Int, locked: Int) -> String {
-        if days >= StudyWeeks.goal {
-            return locked > 0 ? "Lernwoche geschafft. Ein neues Stück ist frei." : "Lernwoche geschafft."
+    private func packTitle(available: Int) -> String {
+        switch available {
+        case 0: "Nächstes Päckchen"
+        case 1: "1 Päckchen wartet"
+        default: "\(available) Päckchen warten"
         }
+    }
+
+    private func weekMessage(days: Int) -> String {
+        if days >= StudyWeeks.goal { return "Lernwoche geschafft" }
         let missing = StudyWeeks.goal - days
-        let dayWord = missing == 1 ? "Lerntag" : "Lerntage"
-        return locked > 0 ? "Noch \(missing) \(dayWord) bis zum nächsten Stück." : "Noch \(missing) \(dayWord) bis zur Lernwoche."
+        return missing == 1 ? "Noch 1 Lerntag diese Woche" : "Noch \(missing) Lerntage diese Woche"
     }
 
     // MARK: Regale
@@ -177,38 +216,80 @@ struct VitrineView: View {
         }
     }
 
-    // MARK: Sammelkarten
+    // MARK: Album
 
-    @ViewBuilder
-    private var cardsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("SAMMLUNG")
-                .font(.caption.weight(.semibold))
-                .tracking(1.4)
-                .foregroundStyle(.white.opacity(0.5))
-            if cards.isEmpty {
-                Text("Lade schöne Bilder hoch, zum Beispiel Landschaften. Sie bleiben verborgen, und jede Lernwoche deckt eines auf.")
+    private var albumItems: [Collectible] {
+        guard let filter else { return study.collectibles }
+        return study.collectibles.filter { $0.rarity == filter }
+    }
+
+    private var albumSection: some View {
+        let total = study.collectibles.count
+        let owned = study.collectibles.filter { study.copies(of: $0) > 0 }.count
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("ALBUM")
+                    .font(.caption.weight(.semibold))
+                    .tracking(1.4)
+                    .foregroundStyle(.white.opacity(0.5))
+                Text("\(owned) / \(total)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.5))
+                Spacer()
+                Menu {
+                    Button("Alle") { filter = nil }
+                    ForEach(CardRarity.allCases, id: \.self) { rarity in
+                        Button(rarity.name) { filter = rarity }
+                    }
+                } label: {
+                    Label(filter?.name ?? "Alle", systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.caption)
+                }
+            }
+            if total == 0 {
+                Text("Lade deine schönsten Bilder hoch und gib jedem eine Seltenheit. Dann ziehst du sie aus Päckchen, jede Lernwoche eines.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .compact ? 104 : 160), spacing: 14)], spacing: 14) {
-                    ForEach(cards) { card in
-                        Button {
-                            if card.isUnlocked { inspectedCard = card }
-                        } label: {
-                            CollectibleCardView(card: card, tilt: .zero)
-                        }
-                        .buttonStyle(PressableStyle())
-                        .contextMenu {
-                            Button("Aus der Sammlung entfernen", systemImage: "trash", role: .destructive) {
-                                study.delete(card)
-                            }
-                        }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: sizeClass == .compact ? 104 : 170), spacing: 14)], spacing: 16) {
+                    ForEach(albumItems) { item in
+                        albumCell(item)
                     }
                 }
             }
         }
         .padding(.horizontal, 20)
+    }
+
+    private func albumCell(_ item: Collectible) -> some View {
+        let copies = study.copies(of: item)
+        return Button {
+            if copies > 0 { inspectedCard = item }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                if copies > 0 {
+                    CollectionCardView(card: item, total: study.collectibles.count, tilt: .zero)
+                } else {
+                    MissingCardView(number: item.number)
+                }
+                if copies > 1 {
+                    Text("×\(copies)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .padding(6)
+                }
+            }
+        }
+        .buttonStyle(PressableStyle())
+        .contextMenu {
+            Button("Name und Seltenheit", systemImage: "pencil") { editing = item }
+            Button("Aus der Sammlung entfernen", systemImage: "trash", role: .destructive) {
+                study.delete(item)
+            }
+        }
     }
 }
 
@@ -365,7 +446,7 @@ struct ShelfItem: View {
         switch entry {
         case .artifact(let artifact, let earned):
             return earned ? await ArtifactImages.shared.image(for: artifact) : nil
-        case .figure(let item):
+        case .figure(let item, _):
             return await model.loadedImage(item.imageID)
         }
     }
@@ -390,68 +471,6 @@ struct EggShape: Shape {
         for point in right.reversed() { path.addLine(to: place(-point.x, point.y)) }
         path.closeSubpath()
         return path
-    }
-}
-
-/// Sammelkarte: randloses Foto, hauchfeine Goldkante und ein Glanz, der dem Licht folgt.
-struct CollectibleCardView: View {
-    let card: Collectible
-    /// Neigung von -1 bis 1. Bewegt den Glanz.
-    let tilt: CGSize
-
-    /// Wird hochgezählt, wenn ein Bild aus der Cloud ankommt.
-    @State private var imageTick = 0
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        ZStack(alignment: .bottomLeading) {
-            Color(hex: 0x15141C)
-            if let image = PageImages.shared.image(card.imageID) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    .clipped()
-                    .blur(radius: card.isUnlocked ? 0 : 22)
-                    .saturation(card.isUnlocked ? 1.05 : 0.25)
-                    .brightness(card.isUnlocked ? 0 : -0.32)
-            }
-            if card.isUnlocked {
-                LinearGradient(colors: [.clear, .black.opacity(0.62)], startPoint: .center, endPoint: .bottom)
-                // Glanz
-                LinearGradient(
-                    colors: [.clear, .white.opacity(0.3), Color(hex: 0xFFD766).opacity(0.16), .clear],
-                    startPoint: UnitPoint(x: 0.05 + tilt.width * 0.5, y: 0.05 + tilt.height * 0.5),
-                    endPoint: UnitPoint(x: 0.95 + tilt.width * 0.5, y: 0.95 + tilt.height * 0.5))
-                    .blendMode(.softLight)
-                Text(card.title)
-                    .font(.system(.footnote, design: .serif, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .padding(12)
-            } else {
-                Image(systemName: "lock.fill")
-                    .font(.title3)
-                    .foregroundStyle(.white.opacity(0.45))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .aspectRatio(0.68, contentMode: .fit)
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: card.isUnlocked
-                        ? [Color(hex: 0xFFE9B0).opacity(0.9), Color(hex: 0x9B7B3A).opacity(0.5), Color(hex: 0xFFE9B0).opacity(0.7)]
-                        : [Color.white.opacity(0.12), Color.white.opacity(0.05)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.55), radius: 14, y: 10)
-        .id(imageTick)
-        .onReceive(NotificationCenter.default.publisher(for: .pageImageArrived)) { _ in
-            imageTick += 1
-        }
     }
 }
 
@@ -490,7 +509,7 @@ struct ArtifactInspector: View {
     private var subtitle: String {
         switch entry {
         case .artifact(let artifact, _): artifact.requirement
-        case .figure: "Durch Lernwochen freigeschaltet"
+        case .figure: "Aus einem Kartenpäckchen"
         }
     }
 
@@ -518,7 +537,7 @@ struct ArtifactInspector: View {
             switch entry {
             case .artifact(let artifact, _):
                 image = await ArtifactImages.shared.image(for: artifact)
-            case .figure(let item):
+            case .figure(let item, _):
                 image = await model.loadedImage(item.imageID)
             }
             if let image {
@@ -536,15 +555,15 @@ struct CardInspector: View {
     @State private var shareImage: UIImage?
 
     var body: some View {
-        InspectorFrame(title: card.title, subtitle: "Aus deiner Sammlung", shareImage: shareImage) {
-            CollectibleCardView(card: card, tilt: tilt)
+        InspectorFrame(title: card.title, subtitle: card.rarity.name + " · Nº " + String(format: "%03d", card.number), shareImage: shareImage) {
+            CollectionCardView(card: card, total: model.study.collectibles.count, tilt: tilt)
                 .modifier(TiltModifier(tilt: $tilt))
                 .padding(28)
                 .frame(maxWidth: 520)
         }
         .task {
             if let image = await model.loadedImage(card.imageID) {
-                shareImage = ShareCard.render(image: image, title: card.title, subtitle: "Aus meiner Sammlung")
+                shareImage = ShareCard.render(image: image, title: card.title, subtitle: card.rarity.name + " · Nº " + String(format: "%03d", card.number))
             }
         }
     }
@@ -630,116 +649,3 @@ enum ShareCard {
     }
 }
 
-// MARK: - Hinzufügen
-
-/// Eigene Bilder einmal hochladen. Danach müssen sie durch Lernwochen erspielt werden.
-struct AddCollectibleSheet: View {
-    let model: LibraryModel
-
-    @State private var kind = Collectible.Kind.card
-    @State private var title = ""
-    @State private var photoItem: PhotosPickerItem?
-    @State private var showPhotos = false
-    @State private var cardData: Data?
-    @State private var cutout: CutoutSource?
-    @State private var figureData: Data?
-    @State private var isSaving = false
-    @State private var failed = false
-    @Environment(\.dismiss) private var dismiss
-
-    private var chosenData: Data? { kind == .card ? cardData : figureData }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("Art", selection: $kind) {
-                        Text("Sammelkarte").tag(Collectible.Kind.card)
-                        Text("Figur").tag(Collectible.Kind.figure)
-                    }
-                    .pickerStyle(.segmented)
-                } footer: {
-                    Text(kind == .card
-                        ? "Karten zeigen das ganze Bild, ideal für Landschaften. Hochformat wirkt am besten."
-                        : "Figuren werden freigestellt und stehen im Regal, zum Beispiel ein Teddy. Ein schlichter Hintergrund gelingt am besten.")
-                }
-                Section {
-                    TextField("Name", text: $title)
-                    Button(chosenData == nil ? "Bild auswählen" : "Anderes Bild", systemImage: "photo") {
-                        showPhotos = true
-                    }
-                }
-                if let chosenData, let image = UIImage(data: chosenData) {
-                    Section("Vorschau") {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxHeight: 260)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                if failed {
-                    Text("Das Bild konnte nicht gespeichert werden.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Neues Sammelstück")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Abbrechen") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Sichern") {
-                        Task { await save() }
-                    }
-                    .disabled(chosenData == nil || isSaving)
-                }
-            }
-            .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                photoItem = nil
-                Task { await load(item) }
-            }
-            .sheet(item: $cutout) { source in
-                StickerCutoutSheet(source: source) { data in
-                    figureData = data
-                }
-            }
-        }
-    }
-
-    private func load(_ item: PhotosPickerItem) async {
-        failed = false
-        guard let raw = try? await item.loadTransferable(type: Data.self) else {
-            failed = true
-            return
-        }
-        if kind == .card {
-            let prepared = await Task.detached(priority: .userInitiated) { ImageCutout.preparedPhoto(raw) }.value
-            cardData = prepared?.data
-            failed = prepared == nil
-        } else {
-            let prepared = await Task.detached(priority: .userInitiated) { ImageCutout.preparedSticker(raw) }.value
-            if let prepared {
-                cutout = CutoutSource(data: prepared)
-            } else {
-                failed = true
-            }
-        }
-    }
-
-    private func save() async {
-        guard let data = chosenData else { return }
-        isSaving = true
-        defer { isSaving = false }
-        guard let id = await model.addImage(data) else {
-            failed = true
-            return
-        }
-        model.study.addCollectible(kind: kind, title: title, imageID: id)
-        dismiss()
-    }
-}

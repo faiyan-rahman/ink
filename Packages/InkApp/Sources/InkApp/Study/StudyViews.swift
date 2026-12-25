@@ -249,7 +249,9 @@ struct StudyHomeView: View {
                     .foregroundStyle(Esro.indigo)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Vitrine").font(.headline)
-                    Text("\(earned) von \(Artifact.all.count) Artefakten verdient")
+                    Text(study.availablePacks > 0
+                        ? "\(study.availablePacks) Kartenpäckchen warten auf dich"
+                        : "\(earned) von \(Artifact.all.count) Artefakten verdient")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

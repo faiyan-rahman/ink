@@ -18,6 +18,7 @@ final class StudyModel {
     private(set) var links: [KnowledgeLink] = []
     private(set) var collectibles: [Collectible] = []
     private(set) var studyDays: [StudyDayRecord] = []
+    private(set) var draws: [CardDraw] = []
     private(set) var lastError: String?
 
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
@@ -32,6 +33,7 @@ final class StudyModel {
     private let linkStore: FileSyncStore<KnowledgeLink>
     private let collectibleStore: FileSyncStore<Collectible>
     private let dayStore: FileSyncStore<StudyDayRecord>
+    private let drawStore: FileSyncStore<CardDraw>
     private let deckEngine: SyncEngine<Deck>
     private let cardEngine: SyncEngine<Card>
     private let taskEngine: SyncEngine<StudyTask>
@@ -41,6 +43,7 @@ final class StudyModel {
     private let linkEngine: SyncEngine<KnowledgeLink>
     private let collectibleEngine: SyncEngine<Collectible>
     private let dayEngine: SyncEngine<StudyDayRecord>
+    private let drawEngine: SyncEngine<CardDraw>
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
 
     init(backend: Backend, userID: UUID, directory: URL) {
@@ -54,6 +57,8 @@ final class StudyModel {
         linkStore = FileSyncStore(fileURL: directory.appending(path: "knowledge_links.json"))
         collectibleStore = FileSyncStore(fileURL: directory.appending(path: "collectibles.json"))
         dayStore = FileSyncStore(fileURL: directory.appending(path: "study_days.json"))
+        drawStore = FileSyncStore(fileURL: directory.appending(path: "card_draws.json"))
+        drawEngine = SyncEngine(store: drawStore, remote: SupabaseRemoteTable<CardDraw>(backend: backend))
         collectibleEngine = SyncEngine(store: collectibleStore, remote: SupabaseRemoteTable<Collectible>(backend: backend))
         dayEngine = SyncEngine(store: dayStore, remote: SupabaseRemoteTable<StudyDayRecord>(backend: backend))
         eventEngine = SyncEngine(store: eventStore, remote: SupabaseRemoteTable<CalendarEvent>(backend: backend))
@@ -69,14 +74,17 @@ final class StudyModel {
         guard observers.isEmpty else { return }
         observers.append(Task { [weak self, collectibleStore] in
             for await entries in collectibleStore.observe() {
-                self?.collectibles = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.createdAt < $1.createdAt }
-                self?.unlockEarnedCollectibles()
+                self?.collectibles = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.number < $1.number }
+            }
+        })
+        observers.append(Task { [weak self, drawStore] in
+            for await entries in drawStore.observe() {
+                self?.draws = entries.map(\.record).filter { !$0.isDeleted }
             }
         })
         observers.append(Task { [weak self, dayStore] in
             for await entries in dayStore.observe() {
                 self?.studyDays = entries.map(\.record).filter { !$0.isDeleted }
-                self?.unlockEarnedCollectibles()
             }
         })
         observers.append(Task { [weak self, eventStore] in
@@ -136,6 +144,7 @@ final class StudyModel {
                 try await linkEngine.sync(),
                 try await collectibleEngine.sync(),
                 try await dayEngine.sync(),
+                try await drawEngine.sync(),
             ]
             lastError = reports.flatMap { Array($0.failures.values) }.first
             return reports.reduce(0) { $0 + $1.pushed }
@@ -245,7 +254,6 @@ final class StudyModel {
         studyDays.removeAll { $0.day == today }
         studyDays.append(record)
         save(record, in: dayStore)
-        unlockEarnedCollectibles()
     }
 
     // MARK: Belohnungen
@@ -270,29 +278,71 @@ final class StudyModel {
             studyWeeks: StudyWeeks.completed(days: learningDays))
     }
 
-    /// Neue Sammelstücke freischalten, sobald genug Lernwochen verdient sind.
-    func unlockEarnedCollectibles() {
-        let ids = CollectibleUnlocks.next(items: collectibles, earnedWeeks: rewardStats.studyWeeks)
-        guard !ids.isEmpty else { return }
-        let now = Date()
-        for id in ids {
-            guard let index = collectibles.firstIndex(where: { $0.id == id }) else { continue }
-            collectibles[index].unlockedAt = now
+    // MARK: Kartenpäckchen
+
+    private var openedPacks: Set<Int> { Set(draws.map(\.packNumber)) }
+
+    private var earnedPacks: Int { CardPacks.earned(studyWeeks: rewardStats.studyWeeks) }
+
+    var availablePacks: Int {
+        CardPacks.available(earned: earnedPacks, opened: openedPacks)
+    }
+
+    /// Wie oft man eine Karte besitzt.
+    func copies(of item: Collectible) -> Int {
+        let drawn = draws.filter { $0.collectibleID == item.id }.count
+        // Stücke, die vor den Päckchen freigeschaltet wurden, zählen als Besitz.
+        return drawn + (item.unlockedAt == nil ? 0 : 1)
+    }
+
+    /// Nächstes Päckchen öffnen: Die Karten gehören sofort dir, auch wenn die App
+    /// beim Aufdecken geschlossen wird.
+    func openNextPack() -> [PackCard] {
+        guard let pack = CardPacks.nextPack(earned: earnedPacks, opened: openedPacks), !collectibles.isEmpty else { return [] }
+        let drawn = CardPacks.draw(packNumber: pack, from: collectibles)
+        var result: [PackCard] = []
+        for (slot, item) in drawn.enumerated() {
+            // Bereits gezogene Karten dieses Päckchens zählen mit: `draws` wächst in der Schleife.
+            result.append(PackCard(item: item, copyNumber: copies(of: item) + 1))
+            let draw = CardDraw(ownerID: userID, collectibleID: item.id, packNumber: pack, slot: slot)
+            draws.append(draw) // sofort zählen
+            save(draw, in: drawStore)
+        }
+        return result
+    }
+
+    /// Stücke von vor den Päckchen haben noch keine Nummer.
+    func assignMissingNumbers() {
+        var next = (collectibles.map(\.number).max() ?? 0) + 1
+        for index in collectibles.indices where collectibles[index].number == 0 {
+            collectibles[index].number = next
             collectibles[index].touch()
             save(collectibles[index], in: collectibleStore)
+            next += 1
         }
     }
 
-    func addCollectible(kind: Collectible.Kind, title: String, imageID: UUID) {
+    func addCollectible(kind: Collectible.Kind, title: String, imageID: UUID, rarity: CardRarity) {
         let cleaned = Self.cleaned(title)
         let item = Collectible(
             ownerID: userID,
             kind: kind,
             title: String((cleaned.isEmpty ? "Ohne Titel" : cleaned).prefix(200)),
-            imageID: imageID)
+            imageID: imageID,
+            rarity: rarity,
+            number: (collectibles.map(\.number).max() ?? 0) + 1)
         collectibles.append(item)
         save(item, in: collectibleStore)
-        unlockEarnedCollectibles()
+    }
+
+    func update(_ item: Collectible, title: String, rarity: CardRarity) {
+        var updated = item
+        let cleaned = Self.cleaned(title)
+        if !cleaned.isEmpty { updated.title = String(cleaned.prefix(200)) }
+        updated.rarity = rarity
+        updated.touch()
+        if let index = collectibles.firstIndex(where: { $0.id == item.id }) { collectibles[index] = updated }
+        save(updated, in: collectibleStore)
     }
 
     func delete(_ item: Collectible) {
