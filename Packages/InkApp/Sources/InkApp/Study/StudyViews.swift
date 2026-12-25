@@ -2,36 +2,63 @@ import InkCore
 import SwiftUI
 import UIKit
 
-/// Lernen: heute zu tun, Gewohnheiten und Kartenstapel auf einen Blick.
+extension View {
+    /// Runde Kachel des Lernbereichs. Füllt ihre Zelle, damit Reihen gleich hoch sind.
+    func studyTile() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(18)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: .black.opacity(0.05), radius: 10, y: 4)
+    }
+}
+
+/// Lernen: alles auf einen Blick, in gleich großen Kacheln.
 struct StudyHomeView: View {
     let model: LibraryModel
+    let onSelect: (LibrarySelection) -> Void
 
     @State private var session: ReviewRequest?
     @State private var openDeck: Deck?
-    @State private var newDeckName = ""
     @State private var showNewDeck = false
+    @State private var newDeckName = ""
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var study: StudyModel { model.study }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
                 if sizeClass == .compact {
+                    heroTile
                     TodayTasksCard(study: study)
-                    HabitsCard(study: study)
+                    planTile
+                    habitsTile
+                    decksTile
+                    mapTile
                 } else {
-                    HStack(alignment: .top, spacing: 20) {
-                        TodayTasksCard(study: study)
-                        HabitsCard(study: study)
+                    Grid(horizontalSpacing: 16, verticalSpacing: 16) {
+                        GridRow {
+                            heroTile
+                            TodayTasksCard(study: study)
+                        }
+                        GridRow {
+                            planTile
+                            habitsTile
+                        }
+                        GridRow {
+                            decksTile
+                                .gridCellColumns(2)
+                        }
+                        GridRow {
+                            mapTile
+                                .gridCellColumns(2)
+                        }
                     }
                 }
-                decksSection
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 40)
+            .padding(16)
         }
-        .background(LibraryBackground())
+        .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Lernen")
         .fullScreenCover(item: $session) { request in
             ReviewSessionView(model: model, cards: request.cards)
@@ -49,51 +76,150 @@ struct StudyHomeView: View {
         }
     }
 
-    private var decksSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                SectionTitle(text: "LERNKARTEN")
-                Spacer()
-                Button("Neuer Stapel", systemImage: "plus") { showNewDeck = true }
-                    .font(.subheadline)
+    // MARK: Jetzt lernen
+
+    private var heroTile: some View {
+        let due = study.dueCount
+        let reviewed = study.reviewsToday
+        let total = due + reviewed
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(text: "JETZT LERNEN")
+            HStack(spacing: 18) {
+                ZStack {
+                    Circle().stroke(Esro.indigo.opacity(0.14), lineWidth: 10)
+                    Circle()
+                        .trim(from: 0, to: total == 0 ? 0 : CGFloat(reviewed) / CGFloat(total))
+                        .stroke(Esro.indigo, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    VStack(spacing: 0) {
+                        Text("\(due)").font(.system(size: 30, weight: .bold, design: .rounded))
+                        Text("fällig").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 96, height: 96)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(heroMessage(due: due)).font(.headline)
+                    Text("\(reviewed) heute gelernt · \(study.cards.count) Karten insgesamt")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            if study.decks.isEmpty {
-                Text("Lege einen Stapel an, oder kreise in einem Notizbuch etwas mit dem Lasso ein und wähle „Lernkarte“.")
+            Button {
+                session = ReviewRequest(cards: study.dueCards(in: nil))
+            } label: {
+                Label("Lernen starten", systemImage: "play.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Esro.indigo)
+            .controlSize(.large)
+            .disabled(due == 0)
+        }
+        .studyTile()
+    }
+
+    private func heroMessage(due: Int) -> String {
+        if study.cards.isEmpty { return "Lege unten deine erste Karte an" }
+        return due == 0 ? "Für heute alles geschafft" : "Deine Karten warten"
+    }
+
+    // MARK: Lernplan
+
+    private var planTile: some View {
+        let upcoming = Array(study.upcomingEvents.prefix(3))
+        return VStack(alignment: .leading, spacing: 12) {
+            tileHeader("LERNPLAN", action: "Öffnen") { onSelect(.planner) }
+            if let exam = study.nextExam {
+                Label(examCountdown(exam), systemImage: "flag.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Esro.visor)
+            }
+            if upcoming.isEmpty {
+                Text("Noch nichts geplant. Trage Lernzeiten und Prüfungen ein.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                if study.dueCount > 0 {
-                    Button {
-                        session = ReviewRequest(cards: study.dueCards(in: nil))
-                    } label: {
-                        Label("Alle fälligen lernen (\(study.dueCount))", systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Esro.indigo)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
-                    ForEach(study.decks) { deck in
-                        deckTile(deck)
+                ForEach(upcoming) { event in
+                    HStack(spacing: 10) {
+                        Text(event.startsAt, format: .dateTime.weekday(.abbreviated).day().hour().minute())
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(event.title).font(.subheadline).lineLimit(1)
                     }
                 }
             }
         }
+        .studyTile()
     }
 
-    private func deckTile(_ deck: Deck) -> some View {
+    private func examCountdown(_ exam: CalendarEvent) -> String {
+        let days = Calendar.current.dateComponents(
+            [.day],
+            from: Calendar.current.startOfDay(for: Date()),
+            to: Calendar.current.startOfDay(for: exam.startsAt)).day ?? 0
+        switch days {
+        case 0: return "\(exam.title): heute"
+        case 1: return "\(exam.title): morgen"
+        default: return "\(exam.title): in \(days) Tagen"
+        }
+    }
+
+    // MARK: Gewohnheiten
+
+    private var habitsTile: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            tileHeader("GEWOHNHEITEN", action: "Öffnen") { onSelect(.habits) }
+            if study.habits.isEmpty {
+                Text("Wähle, was du regelmäßig tun willst. Jeder Tag wird ein Punkt im Jahr.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                let today = StudyDay.string(from: Date())
+                let done = study.habits.filter { study.isChecked($0, day: today) }.count
+                Text("Heute \(done) von \(study.habits.count) geschafft")
+                    .font(.headline)
+                HabitRecentDots(study: study)
+            }
+        }
+        .studyTile()
+    }
+
+    // MARK: Stapel
+
+    private var decksTile: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            tileHeader("LERNKARTEN", action: "Neuer Stapel") { showNewDeck = true }
+            if study.decks.isEmpty {
+                Text("Lege einen Stapel an. Karten können Text, Bilder und Zeichnungen enthalten.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+                    ForEach(study.decks) { deck in
+                        deckRow(deck)
+                    }
+                }
+            }
+        }
+        .studyTile()
+    }
+
+    private func deckRow(_ deck: Deck) -> some View {
         let due = study.dueCards(in: deck.id)
-        return VStack(alignment: .leading, spacing: 10) {
+        return HStack(spacing: 12) {
             Button {
                 openDeck = deck
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(deck.name).font(.headline).lineLimit(1)
-                    Text("\(study.cards(in: deck.id).count) Karten · \(due.count) fällig")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    PlanetView(look: DeckStyle.look(deck.id), animated: false)
+                        .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(deck.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text("\(study.cards(in: deck.id).count) Karten · \(due.count) fällig")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -104,16 +230,41 @@ struct StudyHomeView: View {
             .tint(Esro.indigo)
             .disabled(due.isEmpty)
         }
-        .padding(16)
-        .studyCard()
+        .padding(12)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
-}
 
-extension View {
-    /// Runde Karte wie im restlichen Lernbereich.
-    func studyCard() -> some View {
-        background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .shadow(color: .black.opacity(0.05), radius: 10, y: 4)
+    // MARK: Wissenskarte
+
+    private var mapTile: some View {
+        Button {
+            onSelect(.knowledge)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.title)
+                    .foregroundStyle(Esro.indigo)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Wissenskarte").font(.headline)
+                    Text("Alle Planeten, Notizbücher und Kapitel als Netz")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .studyTile()
+    }
+
+    private func tileHeader(_ title: String, action: String, perform: @escaping () -> Void) -> some View {
+        HStack {
+            SectionTitle(text: title)
+            Spacer()
+            Button(action, action: perform).font(.subheadline)
+        }
     }
 }
 
@@ -147,6 +298,7 @@ struct TodayTasksCard: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
+                .fixedSize()
                 Button("Hinzufügen", systemImage: "plus.circle.fill") { add() }
                     .labelStyle(.iconOnly)
                     .font(.title3)
@@ -161,9 +313,7 @@ struct TodayTasksCard: View {
                 .font(.subheadline)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .studyCard()
+        .studyTile()
     }
 
     private func add() {
@@ -188,6 +338,7 @@ struct TodayTasksCard: View {
             Text(task.title)
                 .strikethrough(task.isCompleted)
                 .foregroundStyle(task.isCompleted ? .secondary : .primary)
+                .lineLimit(2)
             Spacer(minLength: 4)
             if let due = task.dueDay, due != StudyDay.string(from: Date()) {
                 Text(Self.label(for: due))
@@ -215,92 +366,6 @@ struct TodayTasksCard: View {
     }
 }
 
-// MARK: - Gewohnheiten
-
-struct HabitsCard: View {
-    let study: StudyModel
-
-    @State private var draft = ""
-
-    /// Die letzten sieben Tage, heute ganz rechts.
-    private var days: [String] {
-        (-6...0).map { StudyDay.string(offset: $0) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionTitle(text: "GEWOHNHEITEN")
-            ForEach(study.habits) { habit in
-                row(habit)
-            }
-            if study.habits.isEmpty {
-                Text("Was willst du regelmäßig tun? Zum Beispiel: 30 Minuten lernen.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                TextField("Neue Gewohnheit", text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { add() }
-                Button("Hinzufügen", systemImage: "plus.circle.fill") { add() }
-                    .labelStyle(.iconOnly)
-                    .font(.title3)
-                    .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .studyCard()
-    }
-
-    private func add() {
-        study.addHabit(name: draft)
-        draft = ""
-    }
-
-    private func row(_ habit: Habit) -> some View {
-        let streak = study.streak(of: habit)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(habit.name).font(.subheadline.weight(.medium)).lineLimit(1)
-                Spacer()
-                if streak > 0 {
-                    Label("\(streak)", systemImage: "flame.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Esro.visor)
-                }
-            }
-            HStack(spacing: 6) {
-                ForEach(days, id: \.self) { day in
-                    dayButton(habit, day: day)
-                }
-            }
-        }
-        .contextMenu {
-            Button("Gewohnheit löschen", systemImage: "trash", role: .destructive) {
-                study.delete(habit)
-            }
-        }
-    }
-
-    private func dayButton(_ habit: Habit, day: String) -> some View {
-        let checked = study.isChecked(habit, day: day)
-        return Button {
-            study.toggle(habit, day: day)
-        } label: {
-            Text(String(day.suffix(2)))
-                .font(.caption2.weight(.semibold))
-                .monospacedDigit()
-                .frame(maxWidth: .infinity)
-                .frame(height: 32)
-                .background(checked ? Esro.indigo : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .foregroundStyle(checked ? Color.white : Color.primary)
-        }
-        .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: checked)
-    }
-}
-
 // MARK: - Stapel
 
 /// Karten eines Stapels ansehen, hinzufügen, ändern, löschen.
@@ -319,10 +384,15 @@ struct DeckDetailSheet: View {
             Group {
                 let cards = study.cards(in: deck.id)
                 if cards.isEmpty {
-                    ContentUnavailableView(
-                        "Noch keine Karten",
-                        systemImage: "rectangle.on.rectangle",
-                        description: Text("Füge eine Karte hinzu oder erstelle sie im Notizbuch mit dem Lasso."))
+                    ContentUnavailableView {
+                        Label("Noch keine Karten", systemImage: "rectangle.on.rectangle")
+                    } description: {
+                        Text("Schreibe, zeichne oder füge ein Bild ein.")
+                    } actions: {
+                        Button("Erste Karte anlegen") { editing = CardEditRequest(card: nil) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Esro.indigo)
+                    }
                 } else {
                     List(cards) { card in
                         Button {
@@ -335,6 +405,7 @@ struct DeckDetailSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .swipeActions {
@@ -357,7 +428,7 @@ struct DeckDetailSheet: View {
                 }
             }
             .sheet(item: $editing) { request in
-                CardEditorSheet(study: study, deckID: deck.id, card: request.card)
+                CardEditorSheet(model: model, deckID: deck.id, card: request.card)
             }
             .alert("Stapel und alle Karten löschen?", isPresented: $confirmDelete) {
                 Button("Löschen", role: .destructive) {
@@ -375,97 +446,6 @@ struct CardEditRequest: Identifiable {
     let card: Card?
 }
 
-struct CardEditorSheet: View {
-    let study: StudyModel
-    let deckID: UUID
-    let card: Card?
-
-    @State private var front: String
-    @State private var back: String
-    @Environment(\.dismiss) private var dismiss
-
-    init(study: StudyModel, deckID: UUID, card: Card?) {
-        self.study = study
-        self.deckID = deckID
-        self.card = card
-        _front = State(initialValue: card?.frontText ?? "")
-        _back = State(initialValue: card?.backText ?? "")
-    }
-
-    private var isEmpty: Bool {
-        front.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && back.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && card?.frontImageID == nil
-            && card?.backImageID == nil
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Vorderseite") {
-                    if let image = card?.frontImageID {
-                        CardFaceView(text: "", imageID: image, compact: false)
-                    }
-                    TextField("Frage", text: $front, axis: .vertical)
-                }
-                Section("Rückseite") {
-                    if let image = card?.backImageID {
-                        CardFaceView(text: "", imageID: image, compact: false)
-                    }
-                    TextField("Antwort", text: $back, axis: .vertical)
-                }
-            }
-            .navigationTitle(card == nil ? "Neue Karte" : "Karte bearbeiten")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Abbrechen") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Sichern") {
-                        if let card {
-                            study.update(card, frontText: front, backText: back)
-                        } else {
-                            study.createCard(deckID: deckID, frontText: front, backText: back, frontImageID: nil, backImageID: nil)
-                        }
-                        dismiss()
-                    }
-                    .disabled(isEmpty)
-                }
-            }
-        }
-    }
-}
-
-/// Eine Seite einer Karte: Text, Handschrift oder beides.
-struct CardFaceView: View {
-    let text: String
-    let imageID: UUID?
-    let compact: Bool
-
-    var body: some View {
-        VStack(spacing: compact ? 4 : 14) {
-            if let imageID {
-                if let image = PageImages.shared.image(imageID) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxHeight: compact ? 44 : 320)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                } else {
-                    ProgressView()
-                }
-            }
-            if !text.isEmpty {
-                Text(text)
-                    .font(compact ? .subheadline : .title2)
-                    .multilineTextAlignment(compact ? .leading : .center)
-                    .lineLimit(compact ? 2 : nil)
-            }
-        }
-    }
-}
-
 // MARK: - Lernen
 
 struct ReviewRequest: Identifiable {
@@ -473,52 +453,39 @@ struct ReviewRequest: Identifiable {
     let cards: [Card]
 }
 
-/// Eine Lernsitzung: Karte ansehen, umdrehen, bewerten.
+/// Eine Lernsitzung: Karte antippen dreht sie um, dann bewerten.
 /// „Nochmal“ hängt die Karte hinten an, bis sie sitzt.
 struct ReviewSessionView: View {
     let model: LibraryModel
 
     @State private var queue: [Card]
-    @State private var showBack = false
+    @State private var isFlipped = false
     @State private var reviewed = 0
+    private let total: Int
     @Environment(\.dismiss) private var dismiss
 
     init(model: LibraryModel, cards: [Card]) {
         self.model = model
+        total = cards.count
         _queue = State(initialValue: cards)
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 if let card = queue.first {
-                    cardView(card)
-                    if showBack {
-                        ratingButtons(card)
-                    } else {
-                        Button {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showBack = true }
-                        } label: {
-                            Text("Antwort zeigen").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
+                    ProgressView(value: Double(min(reviewed, total)), total: Double(max(1, total)))
                         .tint(Esro.indigo)
-                        .controlSize(.large)
-                    }
+                    cardStack(card)
+                    controls(card)
                 } else {
-                    ContentUnavailableView(
-                        "Geschafft",
-                        systemImage: "checkmark.seal.fill",
-                        description: Text(reviewed == 1 ? "1 Karte gelernt." : "\(reviewed) Karten gelernt."))
-                    Button("Fertig") { dismiss() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Esro.indigo)
+                    finished
                 }
             }
             .padding(20)
-            .frame(maxWidth: 720)
+            .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(LibraryBackground())
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(queue.isEmpty ? "" : "Noch \(queue.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -529,29 +496,65 @@ struct ReviewSessionView: View {
         }
     }
 
-    private func cardView(_ card: Card) -> some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                CardFaceView(text: card.frontText, imageID: card.frontImageID, compact: false)
-                if showBack {
-                    Divider()
-                    CardFaceView(text: card.backText, imageID: card.backImageID, compact: false)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    /// Die aktuelle Karte; dahinter schimmert der Rest des Stapels durch.
+    private func cardStack(_ card: Card) -> some View {
+        ZStack {
+            if queue.count > 2 { backCard(depth: 2) }
+            if queue.count > 1 { backCard(depth: 1) }
+            FlipCardView(card: card, isFlipped: isFlipped)
+                .id(card.id)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.96).combined(with: .opacity),
+                    removal: .move(edge: .leading).combined(with: .opacity)))
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) { isFlipped.toggle() }
                 }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(24)
         }
-        .studyCard()
+        .sensoryFeedback(.impact(weight: .light), trigger: isFlipped)
     }
 
-    private func ratingButtons(_ card: Card) -> some View {
-        HStack(spacing: 10) {
-            ratingButton(card, .again, title: "Nochmal", color: .red)
-            ratingButton(card, .hard, title: "Schwer", color: Esro.visor)
-            ratingButton(card, .good, title: "Gut", color: Esro.indigo)
-            ratingButton(card, .easy, title: "Einfach", color: .green)
+    private func backCard(depth: Int) -> some View {
+        RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
+            .padding(.horizontal, CGFloat(depth) * 12)
+            .offset(y: CGFloat(depth) * 10)
+    }
+
+    @ViewBuilder
+    private func controls(_ card: Card) -> some View {
+        if isFlipped {
+            HStack(spacing: 10) {
+                ratingButton(card, .again, title: "Nochmal", color: .red)
+                ratingButton(card, .hard, title: "Schwer", color: Esro.visor)
+                ratingButton(card, .good, title: "Gut", color: Esro.indigo)
+                ratingButton(card, .easy, title: "Einfach", color: .green)
+            }
+        } else {
+            Text("Tippe auf die Karte, um sie umzudrehen")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(height: 52)
         }
+    }
+
+    private var finished: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 64))
+                .foregroundStyle(Esro.indigo)
+                .symbolEffect(.bounce, value: queue.isEmpty)
+            Text("Geschafft").font(.largeTitle.weight(.bold))
+            Text(reviewed == 1 ? "1 Karte gelernt" : "\(reviewed) Karten gelernt")
+                .foregroundStyle(.secondary)
+            Button("Fertig") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(Esro.indigo)
+                .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sensoryFeedback(.success, trigger: queue.isEmpty)
     }
 
     private func ratingButton(_ card: Card, _ rating: CardScheduler.Rating, title: String, color: Color) -> some View {
@@ -559,7 +562,7 @@ struct ReviewSessionView: View {
             rate(card, rating)
         } label: {
             VStack(spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 Text(CardScheduler.label(for: rating, card: card)).font(.caption2)
             }
             .frame(maxWidth: .infinity)
@@ -571,12 +574,12 @@ struct ReviewSessionView: View {
 
     private func rate(_ card: Card, _ rating: CardScheduler.Rating) {
         let next = model.study.review(card, rating: rating)
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+        isFlipped = false // die nächste Karte zeigt wieder ihre Vorderseite
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             queue.removeFirst()
             if rating == .again { queue.append(next) }
-            showBack = false
         }
-        reviewed += 1
+        if rating != .again { reviewed += 1 }
     }
 }
 

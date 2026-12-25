@@ -39,7 +39,7 @@ struct LibraryView: View {
 }
 
 enum LibrarySelection: Hashable {
-    case all, recent, pdfs, study, trash
+    case all, recent, pdfs, study, habits, planner, knowledge, trash
     case folder(UUID)
 }
 
@@ -104,7 +104,16 @@ struct LibraryShell: View {
             NavigationStack(path: $path) {
                 Group {
                     if selection == .study {
-                        StudyHomeView(model: model)
+                        StudyHomeView(model: model, onSelect: { selection = $0 })
+                    } else if selection == .habits {
+                        HabitsView(study: model.study)
+                    } else if selection == .planner {
+                        PlannerView(study: model.study)
+                    } else if selection == .knowledge {
+                        KnowledgeMapView(
+                            model: model,
+                            onOpenNotebook: { openNotebook($0) },
+                            onSelectFolder: { selection = .folder($0) })
                     } else {
                         LibraryGrid(
                             model: model,
@@ -230,11 +239,19 @@ struct LibrarySidebar: View {
                     .tag(LibrarySelection.recent)
                 SidebarRow(title: "PDFs", systemImage: "doc.richtext", count: model.pdfNotebooks.count)
                     .tag(LibrarySelection.pdfs)
+            }
+            Section("Lernen") {
                 SidebarRow(
-                    title: "Lernen",
+                    title: "Übersicht",
                     systemImage: "graduationcap",
                     count: model.study.dueCount > 0 ? model.study.dueCount : nil)
                     .tag(LibrarySelection.study)
+                SidebarRow(title: "Gewohnheiten", systemImage: "circle.grid.3x3.fill", count: nil)
+                    .tag(LibrarySelection.habits)
+                SidebarRow(title: "Lernplan", systemImage: "calendar", count: nil)
+                    .tag(LibrarySelection.planner)
+                SidebarRow(title: "Wissenskarte", systemImage: "point.3.connected.trianglepath.dotted", count: nil)
+                    .tag(LibrarySelection.knowledge)
             }
             Section("Planeten") {
                 ForEach(model.planets) { planet in

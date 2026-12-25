@@ -14,6 +14,9 @@ final class StudyModel {
     private(set) var habits: [Habit] = []
     /// Habit-ID → abgehakte Tage.
     private(set) var checks: [UUID: Set<String>] = [:]
+    private(set) var events: [CalendarEvent] = []
+    private(set) var links: [KnowledgeLink] = []
+    private(set) var reviewsToday = 0
     private(set) var lastError: String?
 
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
@@ -24,11 +27,15 @@ final class StudyModel {
     private let taskStore: FileSyncStore<StudyTask>
     private let habitStore: FileSyncStore<Habit>
     private let checkStore: FileSyncStore<HabitCheck>
+    private let eventStore: FileSyncStore<CalendarEvent>
+    private let linkStore: FileSyncStore<KnowledgeLink>
     private let deckEngine: SyncEngine<Deck>
     private let cardEngine: SyncEngine<Card>
     private let taskEngine: SyncEngine<StudyTask>
     private let habitEngine: SyncEngine<Habit>
     private let checkEngine: SyncEngine<HabitCheck>
+    private let eventEngine: SyncEngine<CalendarEvent>
+    private let linkEngine: SyncEngine<KnowledgeLink>
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
 
     init(backend: Backend, userID: UUID, directory: URL) {
@@ -38,15 +45,32 @@ final class StudyModel {
         taskStore = FileSyncStore(fileURL: directory.appending(path: "study_tasks.json"))
         habitStore = FileSyncStore(fileURL: directory.appending(path: "habits.json"))
         checkStore = FileSyncStore(fileURL: directory.appending(path: "habit_checks.json"))
+        eventStore = FileSyncStore(fileURL: directory.appending(path: "calendar_events.json"))
+        linkStore = FileSyncStore(fileURL: directory.appending(path: "knowledge_links.json"))
+        eventEngine = SyncEngine(store: eventStore, remote: SupabaseRemoteTable<CalendarEvent>(backend: backend))
+        linkEngine = SyncEngine(store: linkStore, remote: SupabaseRemoteTable<KnowledgeLink>(backend: backend))
         deckEngine = SyncEngine(store: deckStore, remote: SupabaseRemoteTable<Deck>(backend: backend))
         cardEngine = SyncEngine(store: cardStore, remote: SupabaseRemoteTable<Card>(backend: backend))
         taskEngine = SyncEngine(store: taskStore, remote: SupabaseRemoteTable<StudyTask>(backend: backend))
         habitEngine = SyncEngine(store: habitStore, remote: SupabaseRemoteTable<Habit>(backend: backend))
         checkEngine = SyncEngine(store: checkStore, remote: SupabaseRemoteTable<HabitCheck>(backend: backend))
+        reviewsToday = Self.storedReviews(today: StudyDay.string(from: Date()))
     }
 
     func start() {
         guard observers.isEmpty else { return }
+        observers.append(Task { [weak self, eventStore] in
+            for await entries in eventStore.observe() {
+                let live = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.startsAt < $1.startsAt }
+                self?.events = live
+                Reminders.reschedule(events: live)
+            }
+        })
+        observers.append(Task { [weak self, linkStore] in
+            for await entries in linkStore.observe() {
+                self?.links = entries.map(\.record).filter { !$0.isDeleted }
+            }
+        })
         observers.append(Task { [weak self, deckStore] in
             for await entries in deckStore.observe() {
                 self?.decks = entries.map(\.record).filter { !$0.isDeleted }.sorted { $0.sortIndex < $1.sortIndex }
@@ -88,6 +112,8 @@ final class StudyModel {
                 try await taskEngine.sync(),
                 try await habitEngine.sync(),
                 try await checkEngine.sync(),
+                try await eventEngine.sync(),
+                try await linkEngine.sync(),
             ]
             lastError = reports.flatMap { Array($0.failures.values) }.first
             return reports.reduce(0) { $0 + $1.pushed }
@@ -156,10 +182,12 @@ final class StudyModel {
         save(card, in: cardStore)
     }
 
-    func update(_ card: Card, frontText: String, backText: String) {
+    func update(_ card: Card, frontText: String, backText: String, frontImageID: UUID?, backImageID: UUID?) {
         var updated = card
         updated.frontText = Self.cleaned(frontText)
         updated.backText = Self.cleaned(backText)
+        updated.frontImageID = frontImageID
+        updated.backImageID = backImageID
         updated.touch()
         save(updated, in: cardStore)
     }
@@ -176,7 +204,81 @@ final class StudyModel {
         var next = CardScheduler.reviewed(card, rating: rating)
         next.touch()
         save(next, in: cardStore)
+        if rating != .again { countReview() }
         return next
+    }
+
+    /// Gelernte Karten heute: nur die Anzeige dieses Geräts.
+    private static let reviewsKey = "esro.study.reviews"
+
+    private static func storedReviews(today: String) -> Int {
+        guard let stored = UserDefaults.standard.dictionary(forKey: reviewsKey),
+              stored["day"] as? String == today
+        else { return 0 }
+        return stored["count"] as? Int ?? 0
+    }
+
+    private func countReview() {
+        let today = StudyDay.string(from: Date())
+        reviewsToday = Self.storedReviews(today: today) + 1
+        let stored: [String: Any] = ["day": today, "count": reviewsToday]
+        UserDefaults.standard.set(stored, forKey: Self.reviewsKey)
+    }
+
+    // MARK: Lernplan
+
+    var upcomingEvents: [CalendarEvent] {
+        let now = Date()
+        return events.filter { $0.endsAt >= now }
+    }
+
+    var nextExam: CalendarEvent? {
+        upcomingEvents.first(where: \.isExam)
+    }
+
+    func events(on day: Date) -> [CalendarEvent] {
+        events.filter { Calendar.current.isDate($0.startsAt, inSameDayAs: day) }
+    }
+
+    func saveEvent(existing: CalendarEvent?, title: String, start: Date, minutes: Int, isExam: Bool) {
+        let end = start.addingTimeInterval(Double(minutes) * 60)
+        let color = isExam ? CalendarEvent.examColor : nil
+        var event = existing ?? CalendarEvent(ownerID: userID, title: title, startsAt: start, endsAt: end)
+        event.title = String(Self.cleaned(title).prefix(300))
+        event.startsAt = start
+        event.endsAt = end
+        event.color = color
+        event.touch()
+        save(event, in: eventStore)
+    }
+
+    func delete(_ event: CalendarEvent) {
+        var deleted = event
+        deleted.softDelete()
+        save(deleted, in: eventStore)
+    }
+
+    // MARK: Wissenskarte
+
+    /// Verbindung ziehen, oder eine vorhandene wieder entfernen.
+    func toggleLink(from a: UUID, to b: UUID) {
+        let store = linkStore, userID = userID
+        Task {
+            do {
+                let id = KnowledgeLink.id(a, b)
+                var link = await store.entry(id: id)?.record ?? KnowledgeLink(ownerID: userID, fromID: a, toID: b)
+                let isActive = await store.entry(id: id).map { !$0.record.isDeleted } ?? false
+                if isActive {
+                    link.softDelete()
+                } else {
+                    link.restore()
+                }
+                try await store.saveLocal(link)
+                onChange?()
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: Tagesaufgaben
@@ -230,6 +332,11 @@ final class StudyModel {
         var deleted = habit
         deleted.softDelete()
         save(deleted, in: habitStore)
+    }
+
+    /// Für das Jahresbild: Jede Gewohnheit zählt ab dem Tag, an dem sie angelegt wurde.
+    var trackedHabits: [HabitYear.Tracked] {
+        habits.map { HabitYear.Tracked(id: $0.id, startDay: StudyDay.string(from: $0.createdAt)) }
     }
 
     func isChecked(_ habit: Habit, day: String) -> Bool {

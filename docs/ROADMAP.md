@@ -9,7 +9,7 @@ Stand: 25.12.2026. Reihenfolge nach Wirkung: erst Datensicherheit und Fundament,
 | **C · Live-Übertragung** ⭐ | iPad → iPhone live, „Folgen“-Modus, Präsenz („iPad schreibt gerade …“), Seiten von zwei Geräten zusammenführen. Mac folgt mit Phase J. | gebaut, Test auf zwei Geräten offen |
 | **D · Premium-Optik** | 3D-Notizbücher, 20+ Cover (eigenes Foto), Lieblingsplaneten, eigene Planeten, Haptik, Übergänge | gebaut, Test auf dem iPad offen |
 | **E · PDFs & Dokumente** | PDF-Bereich neben Notizbüchern, auf PDFs schreiben, Seite an Seite, Word → PDF (PDF → Word: externer Dienst, später) | gebaut, Test auf dem iPad offen |
-| **F · Lernwerkzeuge** | Lernkarten (Anki-artig, Lasso → Karte), Habit-Tracker, Tagesaufgaben (gebaut, Test offen) · Lernplaner, Erinnerungen, Wissenskarte (nächste Schritte) | in Arbeit |
+| **F · Lernwerkzeuge** | Lernkarten mit Zeichenfenster, Lasso → Karte, Gewohnheiten als Jahresbild, Tagesaufgaben, Lernplaner, Erinnerungen (lokal), Wissenskarte | gebaut, Test offen |
 | **G · Unendliches Whiteboard** | endlose Fläche, Übersichtskarte, gekachelte Darstellung | |
 | **H · Gemeinsam lernen** | Teilen, live zusammen schreiben, Cursor der anderen | |
 | **I · Integrationen** | Apple Kalender/Erinnerungen, Google Kalender, automatische Tagesplanung + Benachrichtigungen, Spotify (später) | |

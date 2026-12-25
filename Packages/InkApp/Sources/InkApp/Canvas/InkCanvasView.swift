@@ -273,6 +273,40 @@ final class InkCanvasView: UIView {
         return image.pngData()
     }
 
+    /// Zeichnung der Kartenseite als Bild. Mit Hintergrund: die ganze Fläche, das Bild
+    /// wie im Fenster eingepasst. Ohne: durchsichtig und auf die Zeichnung zugeschnitten.
+    func drawingImage(over background: UIImage?) -> Data? {
+        let strokes = document.strokes
+        guard !strokes.isEmpty, bounds.width > 0, bounds.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        var area = bounds
+        if background == nil {
+            let first = strokes[0].bounds
+            let box = strokes.dropFirst().reduce(first) { $0.union($1.bounds) }
+            area = CGRect(x: box.minX, y: box.minY, width: box.width, height: box.height)
+                .insetBy(dx: -14, dy: -14)
+        }
+        format.scale = min(3, 2400 / max(1, max(area.width, area.height)))
+        let pageBounds = bounds
+        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
+            let ctx = context.cgContext
+            ctx.translateBy(x: -area.minX, y: -area.minY)
+            if let background, background.size.width > 0, background.size.height > 0 {
+                let fit = min(pageBounds.width / background.size.width, pageBounds.height / background.size.height)
+                let size = CGSize(width: background.size.width * fit, height: background.size.height * fit)
+                background.draw(in: CGRect(
+                    x: (pageBounds.width - size.width) / 2,
+                    y: (pageBounds.height - size.height) / 2,
+                    width: size.width, height: size.height))
+            }
+            for stroke in strokes {
+                InkRenderer.fill(InkRenderer.path(for: stroke), stroke: stroke, in: ctx)
+            }
+        }
+        return image.pngData()
+    }
+
     func clearSelection() {
         guard !selection.isEmpty || selectionBounds != nil else { return }
         setSelection([])
