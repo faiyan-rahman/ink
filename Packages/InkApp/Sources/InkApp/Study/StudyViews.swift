@@ -21,6 +21,9 @@ struct StudyHomeView: View {
     @State private var openDeck: Deck?
     @State private var showNewDeck = false
     @State private var newDeckName = ""
+    @State private var showMissionSetup = false
+    @State private var showFlight = false
+    @State private var launchAfterSetup = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var study: StudyModel { model.study }
@@ -28,8 +31,10 @@ struct StudyHomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                CosmicHeader(title: "Lernen", subtitle: headerLine, height: 150)
                 if sizeClass == .compact {
                     heroTile
+                    missionTile
                     TodayTasksCard(study: study)
                     planTile
                     habitsTile
@@ -41,6 +46,10 @@ struct StudyHomeView: View {
                         GridRow {
                             heroTile
                             TodayTasksCard(study: study)
+                        }
+                        GridRow {
+                            missionTile
+                                .gridCellColumns(2)
                         }
                         GridRow {
                             planTile
@@ -60,7 +69,19 @@ struct StudyHomeView: View {
             .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Lernen")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showMissionSetup, onDismiss: {
+            if launchAfterSetup {
+                launchAfterSetup = false
+                showFlight = true
+            }
+        }) {
+            MissionSetupSheet(study: study, onLaunch: { launchAfterSetup = true })
+        }
+        .fullScreenCover(isPresented: $showFlight) {
+            MissionFlightView(study: study)
+        }
         .fullScreenCover(item: $session) { request in
             ReviewSessionView(model: model, cards: request.cards)
         }
@@ -75,6 +96,47 @@ struct StudyHomeView: View {
             }
             Button("Abbrechen", role: .cancel) { newDeckName = "" }
         }
+    }
+
+    private var headerLine: String {
+        let due = study.dueCount
+        if due > 0 { return due == 1 ? "1 Karte wartet auf dich" : "\(due) Karten warten auf dich" }
+        return "Alles gelernt. Zeit für eine Mission?"
+    }
+
+    // MARK: Fokus-Mission
+
+    private var missionTile: some View {
+        let control = MissionControl.shared
+        let running = control.mission != nil
+        return HStack(spacing: 16) {
+            if let rocket = SpaceArt.rocket {
+                Image(uiImage: rocket)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 84)
+                    .modifier(GentleFloat(seed: 2))
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                SectionTitle(text: "FOKUS-MISSION")
+                Text(running ? "Deine Rakete ist unterwegs" : "Eine Aufgabe, eine Zeit, ein Start")
+                    .font(.headline)
+                Text(study.missionsTotal == 0
+                    ? "Bleib bei der Sache, sonst verliert die Rakete Treibstoff."
+                    : "\(study.missionsTotal) geschafft · \(study.focusMinutesTotal) Minuten Fokus")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button {
+                if running { showFlight = true } else { showMissionSetup = true }
+            } label: {
+                Label(running ? "Ansehen" : "Starten", systemImage: running ? "eye.fill" : "flame.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Esro.indigo)
+        }
+        .studyTile()
     }
 
     // MARK: Jetzt lernen
@@ -251,7 +313,7 @@ struct StudyHomeView: View {
                     Text("Vitrine").font(.headline)
                     Text(study.availablePacks > 0
                         ? "\(study.availablePacks) Kartenpäckchen warten auf dich"
-                        : "\(earned) von \(Artifact.all.count) Artefakten verdient")
+                        : "\(earned) von \(Artifact.all.count) Edelsteinen verdient")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

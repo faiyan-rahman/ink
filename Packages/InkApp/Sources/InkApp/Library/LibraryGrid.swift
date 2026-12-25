@@ -33,6 +33,23 @@ struct LibraryGrid: View {
         }
     }
 
+    /// Das Band mit dem Weltraum. Der Papierkorb bleibt schlicht, Planeten haben ihr eigenes.
+    private var hasHeader: Bool { folder == nil && selection != .trash }
+
+    private var headerTitle: String { selection == .all ? "EsroNote" : title }
+
+    private var headerLine: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let greeting = switch hour {
+        case 5..<11: "Guten Morgen"
+        case 11..<18: "Guten Tag"
+        case 18..<23: "Guten Abend"
+        default: "Gute Nacht"
+        }
+        let count = books.count
+        return greeting + " · " + (count == 1 ? "1 Notizbuch" : "\(count) Notizbücher")
+    }
+
     private var tiles: [Folder] {
         switch selection {
         case .all: return model.planets
@@ -59,6 +76,9 @@ struct LibraryGrid: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+                if hasHeader {
+                    CosmicHeader(title: headerTitle, subtitle: headerLine)
+                }
                 if let folder {
                     PlanetHero(
                         folder: folder,
@@ -78,6 +98,7 @@ struct LibraryGrid: View {
                                 }
                             } label: {
                                 PlanetTile(folder: item, moons: model.moons(of: item.id), count: model.notebookCount(inPlanet: item.id))
+                                    .modifier(GentleFloat(seed: item.name.count))
                             }
                             .buttonStyle(PressableStyle())
                             .contextMenu {
@@ -153,7 +174,8 @@ struct LibraryGrid: View {
             .animation(.spring(response: 0.45, dampingFraction: 0.8), value: books.map(\.id) + tiles.map(\.id))
         }
         .background(LibraryBackground())
-        .navigationTitle(title)
+        .navigationTitle(hasHeader ? "" : title)
+        .navigationBarTitleDisplayMode(hasHeader ? .inline : .automatic)
         .toolbar {
             if selection != .trash {
                 ToolbarItem(placement: .primaryAction) {

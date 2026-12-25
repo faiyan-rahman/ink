@@ -119,7 +119,13 @@ struct LibraryBackground: View {
         if colorScheme == .dark {
             StarfieldView()
         } else {
-            Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+            ZStack {
+                Color(uiColor: .systemGroupedBackground)
+                RadialGradient(colors: [Esro.indigo.opacity(0.13), .clear], center: .topTrailing, startRadius: 20, endRadius: 620)
+                RadialGradient(colors: [Esro.visor.opacity(0.09), .clear], center: .bottomLeading, startRadius: 20, endRadius: 520)
+                LivingStars(count: 36, seed: 5, color: Esro.indigo.opacity(0.55), comets: false)
+            }
+            .ignoresSafeArea()
         }
     }
 }

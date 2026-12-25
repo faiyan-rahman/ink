@@ -10,7 +10,7 @@ struct RewardTests {
         return calendar
     }
 
-    @Test("Artefakte werden beim Erreichen des Ziels verdient")
+    @Test("Edelsteine werden beim Erreichen des Ziels verdient")
     func earning() {
         let artifact = Artifact.all.first { $0.id == "streak-7" }!
         #expect(!artifact.isEarned(by: RewardStats(bestStreak: 6)))
@@ -18,10 +18,10 @@ struct RewardTests {
         #expect(artifact.requirement == "7 Tage Serie")
     }
 
-    @Test("Keine doppelten IDs, alle Farbwelten vorhanden")
+    @Test("Keine doppelten IDs, jeder Stein hat sein eigenes Bild")
     func catalog() {
         #expect(Set(Artifact.all.map(\.id)).count == Artifact.all.count)
-        #expect(Artifact.all.allSatisfy { ArtifactRenderer.palettes.indices.contains($0.palette) })
+        #expect(Set(Artifact.all.map(\.gem)).count == Artifact.all.count)
     }
 
     @Test("Eine Lernwoche braucht drei Lerntage in derselben Woche")
@@ -151,20 +151,6 @@ struct RewardTests {
         #expect(decoded.number == 0)
     }
 
-    @Test("Bild: Ecken durchsichtig, Mitte deckend, gleiche Werte gleiches Bild")
-    func rendering() {
-        let a = ArtifactRenderer.render(width: 40, height: 52, palette: 0, seed: 41)
-        #expect(a.count == 40 * 52 * 4)
-        #expect(a[3] == 0)
-        #expect(a[(26 * 40 + 20) * 4 + 3] == 255)
-        #expect(a == ArtifactRenderer.render(width: 40, height: 52, palette: 0, seed: 41))
-        #expect(a != ArtifactRenderer.render(width: 40, height: 52, palette: 0, seed: 42))
-        // Farbe nie heller als Alpha erlaubt (vormultipliert)
-        for i in stride(from: 0, to: a.count, by: 4) {
-            #expect(a[i] <= a[i + 3] && a[i + 1] <= a[i + 3] && a[i + 2] <= a[i + 3])
-        }
-    }
-
     @Test("Neue Datensätze nutzen die Spaltennamen")
     func columns() throws {
         let json = try Fixture.jsonObject(item())
@@ -279,5 +265,128 @@ struct PlanImporterTests {
         let result = parse("## 18.01.2027\n- do the reading\n- Kapitel 3 lesen")
         #expect(result.items.map(\.title) == ["do the reading", "Kapitel 3 lesen"])
         #expect(result.items[0].day == "2027-01-18")
+    }
+}
+
+@Suite("Fokus-Missionen")
+struct FocusMissionTests {
+    private let start = Date(timeIntervalSince1970: 1_000_000)
+
+    private func mission() -> FocusMission {
+        FocusMission(title: "Bio", duration: 1500, startedAt: start)
+    }
+
+    private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+
+    @Test("Die Uhr läuft und die Mission endet pünktlich")
+    func completes() {
+        var m = mission()
+        #expect(m.remaining(at: at(500)) == 1000)
+        m.update(at: at(1499))
+        #expect(m.status == .flying)
+        m.update(at: at(1500))
+        #expect(m.status == .completed)
+        #expect(m.minutes == 25)
+    }
+
+    @Test("Countdown: Vor dem Start zählt nichts")
+    func countdown() {
+        let m = FocusMission(title: "Bio", duration: 60, startedAt: start)
+        #expect(m.isCountingDown(at: at(-2)))
+        #expect(m.focused(at: at(-2)) == 0)
+        #expect(!m.isCountingDown(at: at(1)))
+    }
+
+    @Test("Kurz weg kostet nichts")
+    func grace() {
+        var m = mission()
+        m.leave(at: at(100))
+        m.comeBack(at: at(108))
+        #expect(m.fuel == 1)
+        #expect(m.focused(at: at(200)) == 200)
+    }
+
+    @Test("Lange weg kostet Treibstoff, und die Zeit zählt nicht")
+    func losesFuel() {
+        var m = mission()
+        m.leave(at: at(100))
+        #expect(m.focused(at: at(150)) == 100) // steht, solange man weg ist
+        m.comeBack(at: at(260))
+        #expect(m.status == .flying)
+        #expect(abs(m.fuel - 0.5) < 0.0001)
+        #expect(m.focused(at: at(300)) == 140)
+    }
+
+    @Test("Leerer Tank: Rakete bleibt stehen und lässt sich retten")
+    func lostAndRescued() {
+        var m = mission()
+        m.leave(at: at(100))
+        m.comeBack(at: at(1000))
+        #expect(m.status == .lost)
+        #expect(m.fuel == 0)
+        #expect(m.focused(at: at(5000)) == 100)
+        m.rescue(at: at(5000))
+        #expect(m.status == .flying)
+        #expect(m.fuel == FocusMission.rescueFuel)
+        #expect(m.focused(at: at(5060)) == 160)
+    }
+
+    @Test("Gesperrtes Gerät zählt weiter als Fokus")
+    func locked() {
+        var m = mission()
+        m.leave(at: at(100))
+        m.comeBack(at: at(700), lockedAt: at(102))
+        #expect(m.fuel == 1)
+        #expect(m.focused(at: at(700)) == 700)
+    }
+
+    @Test("Eine Sperre vor dem Verlassen zählt nicht")
+    func oldLockIgnored() {
+        var m = mission()
+        m.leave(at: at(100))
+        m.comeBack(at: at(400), lockedAt: at(50))
+        #expect(m.fuel < 1)
+    }
+
+    @Test("Mission übersteht einen Neustart der App")
+    func persists() throws {
+        var m = mission()
+        m.leave(at: at(100))
+        let data = try JSONEncoder().encode(m)
+        let decoded = try JSONDecoder().decode(FocusMission.self, from: data)
+        #expect(decoded == m)
+    }
+
+    @Test("Kurze Missionen zählen nicht als Lerntag")
+    func shortMission() {
+        #expect(!FocusMission(title: "x", duration: 120, startedAt: start).countsAsLearningDay)
+        #expect(FocusMission(title: "x", duration: 900, startedAt: start).countsAsLearningDay)
+    }
+
+    @Test("Missionen zählen als Lerntag, alte Tage lassen sich lesen")
+    func learningDay() throws {
+        var day = StudyDayRecord(ownerID: UUID(), day: "2026-12-25")
+        #expect(!day.isLearningDay)
+        day.missions = 1
+        day.focusMinutes = 25
+        #expect(day.isLearningDay)
+        let again = try JSONDecoder.syncTest.decode(StudyDayRecord.self, from: JSONEncoder.syncTest.encode(day))
+        #expect(again.missions == 1 && again.focusMinutes == 25)
+    }
+}
+
+private extension JSONDecoder {
+    static var syncTest: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
+private extension JSONEncoder {
+    static var syncTest: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
     }
 }

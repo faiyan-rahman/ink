@@ -18,6 +18,8 @@ final class StudyModel {
     private(set) var links: [KnowledgeLink] = []
     private(set) var collectibles: [Collectible] = []
     private(set) var studyDays: [StudyDayRecord] = []
+    /// Zählt hoch, sobald ein Tag perfekt wird: Dafür gibt es eine Supernova.
+    private(set) var perfectDayTick = 0
     private(set) var draws: [CardDraw] = []
     /// Nur Admins bestimmen, was es zu sammeln gibt.
     var isAppAdmin = false
@@ -262,11 +264,28 @@ final class StudyModel {
         save(record, in: dayStore)
     }
 
+    // MARK: Fokus-Missionen
+
+    var missionsTotal: Int { studyDays.reduce(0) { $0 + $1.missions } }
+    var focusMinutesTotal: Int { studyDays.reduce(0) { $0 + $1.focusMinutes } }
+
+    /// Eine geschaffte Mission eintragen.
+    func recordMission(_ mission: FocusMission) {
+        let today = StudyDay.string(from: Date())
+        var record = studyDays.first { $0.day == today } ?? StudyDayRecord(ownerID: userID, day: today)
+        record.focusMinutes += mission.minutes
+        if mission.countsAsLearningDay { record.missions += 1 }
+        record.touch()
+        studyDays.removeAll { $0.day == today }
+        studyDays.append(record)
+        save(record, in: dayStore)
+    }
+
     // MARK: Belohnungen
 
-    /// Tage mit gelernten Karten oder mit allen Gewohnheiten geschafft.
+    /// Tage mit gelernten Karten, einer Mission oder allen Gewohnheiten geschafft.
     var learningDays: Set<String> {
-        var days = Set(studyDays.filter { $0.reviews > 0 }.map(\.day))
+        var days = Set(studyDays.filter(\.isLearningDay).map(\.day))
         let tracked = trackedHabits
         for day in Set(checks.values.flatMap { $0 }) where HabitYear.fraction(day: day, habits: tracked, checks: checks) == 1 {
             days.insert(day)
@@ -527,6 +546,9 @@ final class StudyModel {
             checks[habit.id]?.remove(day)
         } else {
             checks[habit.id, default: []].insert(day)
+            if HabitYear.fraction(day: day, habits: trackedHabits, checks: checks) == 1 {
+                perfectDayTick += 1
+            }
         }
         let store = checkStore, userID = userID
         Task {

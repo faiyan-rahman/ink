@@ -27,6 +27,7 @@ struct LibraryView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            MissionControl.shared.sceneChanged(to: phase)
             // App kommt wieder nach vorne → gleich synchronisieren und wieder live gehen.
             if phase == .active {
                 model?.syncNow()
@@ -135,8 +136,14 @@ struct LibraryShell: View {
             }
         }
         .tint(Esro.indigo)
+        .modifier(MissionOverlay(study: model.study))
+        .task {
+            let study = model.study
+            MissionControl.shared.connect { study.recordMission($0) }
+        }
         .fullScreenCover(item: $phoneNotebook) { route in
             NotebookWorkspace(model: model, notebookID: route.id, onLeave: { leaveNotebook() })
+                .modifier(MissionOverlay(study: model.study))
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: ImportableTypes.all, allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { importFiles(urls) }

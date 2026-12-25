@@ -4,36 +4,18 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Rechnet Artefakte im Hintergrund und merkt sie sich. Das Bild eines Artefakts
-/// ändert sich nie, also muss es nur einmal berechnet werden.
+/// Lädt die fertig gerechneten Edelsteine aus den Ressourcen der App.
 actor ArtifactImages {
     static let shared = ArtifactImages()
 
     private var memory: [String: UIImage] = [:]
-    private static let width = 360, height = 470
 
     func image(for artifact: Artifact) -> UIImage? {
         if let cached = memory[artifact.id] { return cached }
-        let folder = URL.cachesDirectory.appending(path: "Artifacts")
-        let file = folder.appending(path: artifact.id + "-v1.png")
-        if let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
-            memory[artifact.id] = image
-            return image
-        }
-        let bytes = ArtifactRenderer.render(
-            width: Self.width, height: Self.height, palette: artifact.palette, seed: artifact.seed)
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-              let cgImage = CGImage(
-                width: Self.width, height: Self.height,
-                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Self.width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        guard let url = SpaceArt.url("gem-" + artifact.gem, "png"),
+              let image = UIImage(contentsOfFile: url.path)
         else { return nil }
-        let image = UIImage(cgImage: cgImage)
         memory[artifact.id] = image
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? image.pngData()?.write(to: file, options: .atomic)
         return image
     }
 }
@@ -87,6 +69,8 @@ struct VitrineView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                CosmicHeader(title: "Vitrine", subtitle: shelfLine, height: 150)
+                    .padding(.horizontal, 20)
                 packTile
                 albumSection
                 if !figures.isEmpty {
@@ -94,13 +78,14 @@ struct VitrineView: View {
                         title: "FIGUREN",
                         entries: figures.map { ShelfEntry.figure($0, owned: study.copies(of: $0) > 0) })
                 }
-                shelves(title: "ARTEFAKTE", entries: artifactEntries)
+                shelves(title: "EDELSTEINE", entries: artifactEntries)
             }
             .padding(.vertical, 20)
         }
         .background(Self.room.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
-        .navigationTitle("Vitrine")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             if model.isAppAdmin {
@@ -141,6 +126,12 @@ struct VitrineView: View {
     }
 
     private var stats: RewardStats { study.rewardStats }
+
+    private var shelfLine: String {
+        let current = stats
+        let earned = Artifact.all.filter { $0.isEarned(by: current) }.count
+        return "\(earned) von \(Artifact.all.count) Edelsteinen verdient"
+    }
 
     private var artifactEntries: [ShelfEntry] {
         let current = stats
@@ -391,9 +382,7 @@ struct ShelfItem: View {
                 RadialGradient(
                     colors: [Color(red: 1, green: 0.94, blue: 0.86).opacity(entry.isUnlocked ? 0.12 : 0.03), .clear],
                     center: .center, startRadius: 4, endRadius: 130)
-                if isLockedArtifact {
-                    lockedSilhouette
-                } else if let image {
+                if let image {
                     figure(image)
                 } else {
                     ProgressView().tint(.white.opacity(0.4)).padding(.bottom, 40)
@@ -430,25 +419,6 @@ struct ShelfItem: View {
         }
     }
 
-    private var isLockedArtifact: Bool {
-        if case .artifact(_, false) = entry { return true }
-        return false
-    }
-
-    /// Noch nicht verdient: ein dunkler Umriss. Wird nicht gerechnet, das spart viel Zeit.
-    private var lockedSilhouette: some View {
-        EggShape()
-            .fill(Color(hex: 0x15141C))
-            .overlay(EggShape().stroke(Color.white.opacity(0.08), lineWidth: 1))
-            .overlay {
-                Image(systemName: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.22))
-            }
-            .aspectRatio(360.0 / 470.0, contentMode: .fit)
-            .padding(.horizontal, 8)
-    }
-
     /// Verdient: leuchtend. Noch nicht: nur ein dunkler Umriss, der neugierig macht.
     @ViewBuilder
     private func figure(_ image: UIImage) -> some View {
@@ -465,12 +435,19 @@ struct ShelfItem: View {
                     .resizable()
                     .scaledToFit()
                     .padding(.horizontal, 8)
+                    .overlay {
+                        if case .artifact(let artifact, _) = entry {
+                            GemGlint(seed: artifact.goal &+ artifact.gem.count)
+                                .padding(.horizontal, 8)
+                        }
+                    }
             } else {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .brightness(-1)
                     .opacity(0.92)
+                    .shadow(color: .white.opacity(0.16), radius: 1)
                     .overlay(alignment: .center) {
                         Image(systemName: "lock.fill")
                             .font(.caption)
@@ -483,33 +460,12 @@ struct ShelfItem: View {
 
     private func load() async -> UIImage? {
         switch entry {
-        case .artifact(let artifact, let earned):
-            return earned ? await ArtifactImages.shared.image(for: artifact) : nil
+        case .artifact(let artifact, _):
+            // Noch nicht verdient: Das Bild wird nur als dunkler Umriss gezeigt.
+            return await ArtifactImages.shared.image(for: artifact)
         case .figure(let item, _):
             return await model.loadedImage(item.imageID)
         }
-    }
-}
-
-/// Dieselbe Form wie `ArtifactRenderer`: ein Ei, nach oben schmaler.
-struct EggShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let steps = 48
-        var right: [CGPoint] = []
-        for step in 0...steps {
-            let yy = -1 + 2 * Double(step) / Double(steps)
-            let width = 0.88 * max(0, 1 - yy * yy).squareRoot() * (1 + 0.16 * yy)
-            right.append(CGPoint(x: width, y: yy * 0.96))
-        }
-        func place(_ x: Double, _ y: Double) -> CGPoint {
-            CGPoint(x: rect.midX + x * rect.width / 2, y: rect.midY + y * rect.height / 2)
-        }
-        path.move(to: place(right[0].x, right[0].y))
-        for point in right.dropFirst() { path.addLine(to: place(point.x, point.y)) }
-        for point in right.reversed() { path.addLine(to: place(-point.x, point.y)) }
-        path.closeSubpath()
-        return path
     }
 }
 
@@ -565,6 +521,11 @@ struct ArtifactInspector: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
+                        .overlay {
+                            if case .artifact(let artifact, _) = entry {
+                                GemGlint(seed: artifact.goal)
+                            }
+                        }
                         .modifier(TiltModifier(tilt: $tilt))
                 } else {
                     ProgressView().tint(.white)

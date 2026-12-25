@@ -436,6 +436,7 @@ struct PackOpeningView: View {
 
     @State private var stage = Stage.sealed
     @State private var revealed: Set<UUID> = []
+    @State private var legendaryBurst = 0
     @State private var tearProgress: CGFloat = 0
     @State private var isBreathing = false
     @Environment(\.dismiss) private var dismiss
@@ -538,6 +539,8 @@ struct PackOpeningView: View {
                 if allRevealed {
                     dismiss()
                 } else {
+                    let hidden = cards.filter { !revealed.contains($0.id) }
+                    if hidden.contains(where: { $0.item.rarity == .legendary }) { legendaryBurst += 1 }
                     withAnimation(.spring(response: 0.6, dampingFraction: 0.75)) {
                         revealed = Set(cards.map(\.id))
                     }
@@ -550,10 +553,12 @@ struct PackOpeningView: View {
             .controlSize(.large)
             .padding(.bottom, 24)
         }
+        .supernova(trigger: legendaryBurst)
         .transition(.scale(scale: 0.7).combined(with: .opacity))
     }
 
     private func reveal(_ card: PackCard) {
+        if card.item.rarity == .legendary, !revealed.contains(card.id) { legendaryBurst += 1 }
         withAnimation(.spring(response: 0.6, dampingFraction: 0.75)) {
             _ = revealed.insert(card.id)
         }

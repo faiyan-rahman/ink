@@ -29,6 +29,7 @@ struct HabitsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
+                CosmicHeader(title: "Gewohnheiten", subtitle: "Jeder Tag wird ein Stern in deinem Jahr", height: 150)
                 statsRow
                 yearTile
                 if sizeClass == .compact {
@@ -46,7 +47,9 @@ struct HabitsView: View {
             .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Gewohnheiten")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .supernova(trigger: study.perfectDayTick)
     }
 
     // MARK: Zahlen
